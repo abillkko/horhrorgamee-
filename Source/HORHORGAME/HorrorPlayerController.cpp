@@ -6,7 +6,10 @@
 #include "Engine/GameViewportClient.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/Parse.h"
+#include "TimerManager.h"
 #include "Widgets/SWeakWidget.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogHorrorMenu, Log, All);
@@ -27,6 +30,30 @@ void AHorrorPlayerController::BeginPlay()
 			Error = GI->ConsumeNetworkError();
 		}
 		ShowMenu(true, Error);
+
+		// Тест собранной игры: Shipping игнорирует карту/IP из командной строки,
+		// поэтому жмём кнопки меню из кода: -AutoHost или -AutoJoin=IP (один раз за запуск)
+		static bool bAutoMenuDone = false;
+		const TCHAR* Cmd = FCommandLine::Get();
+		FString JoinIp;
+		const bool bAutoHost = FParse::Param(Cmd, TEXT("AutoHost"));
+		const bool bAutoJoin = FParse::Value(Cmd, TEXT("AutoJoin="), JoinIp);
+		if (!bAutoMenuDone && (bAutoHost || bAutoJoin))
+		{
+			bAutoMenuDone = true;
+			FTimerHandle Handle;
+			GetWorldTimerManager().SetTimer(Handle, [this, bAutoHost, JoinIp]()
+			{
+				if (bAutoHost)
+				{
+					HostGame();
+				}
+				else
+				{
+					JoinGame(JoinIp);
+				}
+			}, 1.f, false);
+		}
 	}
 }
 

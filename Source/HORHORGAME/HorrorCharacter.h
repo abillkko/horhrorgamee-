@@ -73,6 +73,7 @@ public:
 	AHorrorCar* GetCar() const { return Car; }
 	bool IsInCar() const { return Car != nullptr; }
 	bool IsDriving() const { return Car != nullptr && CarSeat == 0; }
+	int32 GetCarSeat() const { return CarSeat; }
 
 	/** Водитель-клиент сообщает серверу, где машина. */
 	void SendCarMove(AHorrorCar* InCar, const FVector& Location, const FRotator& Rotation, float Speed);

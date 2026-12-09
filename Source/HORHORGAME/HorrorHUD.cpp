@@ -15,6 +15,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/CommandLine.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "TimerManager.h"
@@ -122,6 +123,24 @@ void AHorrorHUD::SetupAutoShot()
 	GetWorldTimerManager().SetTimer(FaceHandle, [Path]()
 	{
 		FScreenshotRequest::RequestScreenshot(Path, true, false);
+		// Рядом со снимком — короткий отчёт (в Shipping нет логов)
+		if (APlayerController* PC = AutoShotPC())
+		{
+			const UWorld* W = PC->GetWorld();
+			const AHorrorCharacter* Me = Cast<AHorrorCharacter>(PC->GetPawn());
+			const TCHAR* Modes[] = { TEXT("Standalone"), TEXT("DedicatedServer"), TEXT("ListenServer"), TEXT("Client") };
+			const int32 Mode = W ? static_cast<int32>(W->GetNetMode()) : 0;
+			int32 Players = 0;
+			if (const AGameStateBase* GS = W ? W->GetGameState() : nullptr)
+			{
+				Players = GS->PlayerArray.Num();
+			}
+			const FString Report = FString::Printf(TEXT("NetMode=%s\nMap=%s\nPlayers=%d\nInCar=%d\nSeat=%d\nPawnAt=%s\n"),
+				Modes[FMath::Clamp(Mode, 0, 3)], W ? *W->GetMapName() : TEXT("?"), Players,
+				Me && Me->IsInCar() ? 1 : 0, Me ? Me->GetCarSeat() : -1,
+				Me ? *Me->GetActorLocation().ToString() : TEXT("-"));
+			FFileHelper::SaveStringToFile(Report, *FPaths::ChangeExtension(Path, TEXT("txt")));
+		}
 	}, ShotTime, false);
 	GetWorldTimerManager().SetTimer(QuitHandle, []()
 	{
