@@ -397,6 +397,10 @@ void AHorrorCharacter::LeaveCar(const FVector& Spot)
 	Car = nullptr;
 	CarSeat = INDEX_NONE;
 	ApplySurvivorState();
+	if (!IsLocallyControlled())
+	{
+		ClientLeaveCar(Spot); // своему клиенту — точное место выхода
+	}
 }
 
 void AHorrorCharacter::SendCarMove(AHorrorCar* InCar, const FVector& Location, const FRotator& Rotation, float Speed)
@@ -414,7 +418,29 @@ void AHorrorCharacter::ServerCarMove_Implementation(AHorrorCar* InCar, FVector_N
 
 void AHorrorCharacter::OnRep_Car()
 {
+	// Не полагаемся на репликацию прикрепления (у своего игрока её может не быть) — садимся сами
+	if (Car && CarSeat != INDEX_NONE)
+	{
+		AttachToActor(Car, FAttachmentTransformRules::KeepWorldTransform);
+		SetActorRelativeLocation(AHorrorCar::GetSeatOffset(CarSeat));
+		SetActorRelativeRotation(FRotator::ZeroRotator);
+		UE_LOG(LogTemp, Display, TEXT("%s seated in car seat %d (local=%d)"), *GetName(), CarSeat, IsLocallyControlled() ? 1 : 0);
+	}
+	else if (GetAttachParentActor() && GetAttachParentActor()->IsA<AHorrorCar>())
+	{
+		DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+	}
 	ApplySurvivorState();
+}
+
+void AHorrorCharacter::ClientLeaveCar_Implementation(FVector Spot)
+{
+	if (GetAttachParentActor() && GetAttachParentActor()->IsA<AHorrorCar>())
+	{
+		DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+	}
+	SetActorRotation(FRotator(0.f, GetActorRotation().Yaw, 0.f));
+	SetActorLocation(Spot, false, nullptr, ETeleportType::TeleportPhysics);
 }
 
 // ---------------------------------------------------------------- Схватили / отпустили

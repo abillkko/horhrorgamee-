@@ -149,6 +149,9 @@ private:
 	UFUNCTION()
 	void OnRep_Car();
 
+	UFUNCTION(Client, Reliable)
+	void ClientLeaveCar(FVector Spot);
+
 	UPROPERTY(Replicated)
 	bool bSprinting = false;
 

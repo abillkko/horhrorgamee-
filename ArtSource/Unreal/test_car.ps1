@@ -22,6 +22,18 @@ foreach ($n in 'car_server', 'car_client') {
     Write-Host "--- $n"
     Select-String -Path "$Out\$n.log" -Pattern 'sat in seat|Car \(|Welcomed' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(200, $_.Line.Length)) }
 }
+# 3) car_pass_*: the host drives (-AutoDrive), the client sits as a passenger and must ride along
+$server = Start-Process $Engine -PassThru -ArgumentList (@("`"$Project`"", '/Game/Maps/L_Mountain?listen') + $common +
+    @('-AutoShotName=car_pass_server', '-AutoShotTime=22', '-StartInCar', '-AutoDrive', "-abslog=`"$Out\car_pass_server.log`""))
+Start-Sleep -Seconds 8
+$client = Start-Process $Engine -PassThru -ArgumentList (@("`"$Project`"", '127.0.0.1') + $common +
+    @('-AutoShotName=car_pass_client', '-AutoShotTime=10', "-abslog=`"$Out\car_pass_client.log`""))
+$null = $client.WaitForExit(240000)
+$null = $server.WaitForExit(240000)
+foreach ($n in 'car_pass_server', 'car_pass_client') {
+    Write-Host "--- $n"
+    Select-String -Path "$Out\$n.log" -Pattern 'sat in seat|seated in car|Car \(' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(200, $_.Line.Length)) }
+}
 & (Join-Path $PSScriptRoot 'autoshot.ps1') -Shots @('menu:') -Extra '-ShowMenu -AutoShotTime=6'
 Select-String -Path "$Out\menu.log" -Pattern 'Menu shown' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(200, $_.Line.Length)) }
 Write-Host 'CAR_TEST_DONE'

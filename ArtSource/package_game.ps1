@@ -4,6 +4,9 @@ param([string]$Config = 'Shipping')
 $Root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $UAT = 'C:\Users\TECHNOLAB 2\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat'
 $Out = Join-Path $Root 'Build'
+# Start clean so files from another config (Development exe, test saves) do not end up in the zip
+$OldGame = Join-Path $Out 'Windows'
+if (Test-Path $OldGame) { Remove-Item $OldGame -Recurse -Force }
 & $UAT BuildCookRun "-project=$Root\HORHORGAME.uproject" -noP4 -platform=Win64 "-clientconfig=$Config" `
     -build -cook -stage -pak -archive "-archivedirectory=$Out" -utf8output -unattended -nocompileeditor
 Write-Host "UAT_EXIT $LASTEXITCODE"
