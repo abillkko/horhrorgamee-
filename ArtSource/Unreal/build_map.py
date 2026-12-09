@@ -36,7 +36,8 @@ SNOWFLAKE_PATH = ENV_DIR + "/M_Snowflake"
 OLD_MAT_PATH = ENV_DIR + "/M_PS1_VertexColor"
 MAP_PATH = "/Game/Maps/L_Mountain"
 
-MESHES = ["SM_Terrain", "SM_Road", "SM_PineA", "SM_PineB", "SM_Rock", "SM_HouseA", "SM_HouseB", "SM_Car"]
+MESHES = ["SM_Terrain", "SM_Road", "SM_PineA", "SM_PineB", "SM_Rock", "SM_HouseA", "SM_HouseB", "SM_Car",
+          "SM_Player", "SM_Skinwalker"]
 COMPLEX_COLLISION = {"SM_Terrain", "SM_Road", "SM_PineA", "SM_PineB", "SM_Rock"}
 
 asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
@@ -52,8 +53,28 @@ def log(msg):
 # ------------------------------------------------------------------ текстуры и материалы
 
 def fresh_asset(path):
+    """Удаляет ассет. Если он занят (на него ссылается C++-код) — оставляет, вернёт False."""
     if eal.does_asset_exist(path):
         eal.delete_asset(path)
+    return not eal.does_asset_exist(path)
+
+
+def new_material(name):
+    """Чистый материал: пересоздаём, а если удалить не вышло — очищаем от узлов."""
+    path = ENV_DIR + "/" + name
+    if not fresh_asset(path):
+        mat = eal.load_asset(path)
+        unreal.MaterialEditingLibrary.delete_all_material_expressions(mat)
+        return mat
+    return asset_tools.create_asset(name, ENV_DIR, unreal.Material, unreal.MaterialFactoryNew())
+
+
+def new_material_instance(name):
+    path = MI_DIR + "/" + name
+    if not fresh_asset(path):
+        return eal.load_asset(path)
+    return asset_tools.create_asset(name, MI_DIR, unreal.MaterialInstanceConstant,
+                                    unreal.MaterialInstanceConstantFactoryNew())
 
 
 def import_texture(name):
@@ -81,8 +102,7 @@ def mark_instanced(mat):
 
 def make_master_material(white, snow):
     """M_PS1: цвет = lerp(Tex * VertexColor.rgb * 2, SnowTex, 1 - VertexColor.a)"""
-    fresh_asset(MASTER_PATH)
-    mat = asset_tools.create_asset("M_PS1", ENV_DIR, unreal.Material, unreal.MaterialFactoryNew())
+    mat = new_material("M_PS1")
     mark_instanced(mat)
     mel = unreal.MaterialEditingLibrary
 
@@ -101,11 +121,19 @@ def make_master_material(white, snow):
     mel.connect_material_expressions(tint, "", double, "A")
     double.set_editor_property("const_b", 2.0)
 
+    # Tint — цвет, который игра задаёт на лету (куртки игроков); по умолчанию белый
+    tint_param = mel.create_material_expression(mat, unreal.MaterialExpressionVectorParameter, -600, 250)
+    tint_param.set_editor_property("parameter_name", "Tint")
+    tint_param.set_editor_property("default_value", unreal.LinearColor(1.0, 1.0, 1.0, 1.0))
+    tinted = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -350, 0)
+    mel.connect_material_expressions(double, "", tinted, "A")
+    mel.connect_material_expressions(tint_param, "", tinted, "B")
+
     snow_amount = mel.create_material_expression(mat, unreal.MaterialExpressionOneMinus, -600, 550)
     mel.connect_material_expressions(vc, "A", snow_amount, "")
 
     blend = mel.create_material_expression(mat, unreal.MaterialExpressionLinearInterpolate, -250, 150)
-    mel.connect_material_expressions(double, "", blend, "A")
+    mel.connect_material_expressions(tinted, "", blend, "A")
     mel.connect_material_expressions(snow_tex, "RGB", blend, "B")
     mel.connect_material_expressions(snow_amount, "", blend, "Alpha")
     mel.connect_material_property(blend, "", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -121,8 +149,7 @@ def make_master_material(white, snow):
 
 def make_glow_material():
     """M_PS1_Glow: окна и фары светятся своим вершинным цветом."""
-    fresh_asset(GLOW_PATH)
-    mat = asset_tools.create_asset("M_PS1_Glow", ENV_DIR, unreal.Material, unreal.MaterialFactoryNew())
+    mat = new_material("M_PS1_Glow")
     mark_instanced(mat)
     mel = unreal.MaterialEditingLibrary
     vc = mel.create_material_expression(mat, unreal.MaterialExpressionVertexColor, -600, 0)
@@ -138,8 +165,7 @@ def make_glow_material():
 
 def make_snowflake_material():
     """M_Snowflake: неосвещаемый бело-голубой — снежинки видны и ночью."""
-    fresh_asset(SNOWFLAKE_PATH)
-    mat = asset_tools.create_asset("M_Snowflake", ENV_DIR, unreal.Material, unreal.MaterialFactoryNew())
+    mat = new_material("M_Snowflake")
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
     mark_instanced(mat)
     mel = unreal.MaterialEditingLibrary
@@ -163,13 +189,14 @@ def make_materials(layout):
             result[mi_name] = glow
             continue
         path = MI_DIR + "/" + mi_name
-        fresh_asset(path)
-        mi = asset_tools.create_asset(mi_name, MI_DIR, unreal.MaterialInstanceConstant,
-                                      unreal.MaterialInstanceConstantFactoryNew())
+        mi = new_material_instance(mi_name)
         mel.set_material_instance_parent(mi, master)
         mel.set_material_instance_texture_parameter_value(mi, "Tex", textures[tex_name])
         eal.save_asset(path)
         result[mi_name] = mi
+    for path in (MASTER_PATH, GLOW_PATH):
+        if not eal.save_asset(path, only_if_is_dirty=False):
+            raise RuntimeError("Не сохранился " + path)
     log("materials: %d, textures: %d" % (len(result), len(textures)))
     return result
 
@@ -377,6 +404,11 @@ def build_level(meshes, layout, placer):
     sky.set_actor_label("SkyLight")
 
     spawn(eas, unreal.ExponentialHeightFog, unreal.Vector(0, 0, 0)).set_actor_label("Fog")
+
+    # навигация для скинволкера: объём на всю карту, сетка строится в игре (RuntimeGeneration=Dynamic)
+    nav = spawn(eas, unreal.NavMeshBoundsVolume, unreal.Vector(0, 0, 0))
+    nav.set_actor_scale3d(unreal.Vector(195.0, 195.0, 80.0))
+    nav.set_actor_label("NavBounds")
 
     snow_cls = unreal.load_class(None, "/Script/HORHORGAME.Snowfall")
     snowfall = spawn(eas, snow_cls, origin)

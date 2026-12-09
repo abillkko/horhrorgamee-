@@ -14163,7 +14163,10 @@
   "MI_Brick": "T_Brick",
   "MI_CarPaint": "T_Metal",
   "MI_Plain": "T_White",
-  "MI_Glow": "T_White"
+  "MI_Glow": "T_White",
+  "MI_Parka": "T_White",
+  "MI_Skin": "T_Bark",
+  "MI_Bone": "T_Rock"
  },
  "mesh_materials": {
   "SM_Terrain": [
@@ -14200,6 +14203,15 @@
   "SM_Car": [
    "MI_CarPaint",
    "MI_Plain",
+   "MI_Glow"
+  ],
+  "SM_Player": [
+   "MI_Plain",
+   "MI_Parka"
+  ],
+  "SM_Skinwalker": [
+   "MI_Skin",
+   "MI_Bone",
    "MI_Glow"
   ]
  }

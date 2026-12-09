@@ -52,6 +52,9 @@ MATERIALS = {
     "MI_CarPaint": ("T_Metal", 1.5),
     "MI_Plain": ("T_White", 1.0),
     "MI_Glow": ("T_White", 1.0),
+    "MI_Parka": ("T_White", 1.0),   # цвет куртки задаёт игра (параметр Tint)
+    "MI_Skin": ("T_Bark", 0.8),     # шкура скинволкера
+    "MI_Bone": ("T_Rock", 0.6),     # череп и когти
 }
 
 
@@ -161,6 +164,17 @@ class Builder:
 
     def box(self, center, size, mat, **kw):
         m = Matrix.Translation(Vector(center)) @ Matrix.Diagonal(Vector((size[0], size[1], size[2], 1.0)))
+        faces = self.track(lambda: bmesh.ops.create_cube(self.bm, size=1.0, matrix=m))
+        self.assign(faces, mat, **kw)
+        return faces
+
+    def obox(self, pivot, rot_deg, offset, size, mat, **kw):
+        """Повёрнутый брусок: поворот (pitch, roll вокруг Y и X) вокруг точки pivot,
+        offset — центр бруска относительно pivot до поворота."""
+        pitch, roll = rot_deg
+        r = Matrix.Rotation(math.radians(pitch), 4, 'Y') @ Matrix.Rotation(math.radians(roll), 4, 'X')
+        m = (Matrix.Translation(Vector(pivot)) @ r @ Matrix.Translation(Vector(offset))
+             @ Matrix.Diagonal(Vector((size[0], size[1], size[2], 1.0))))
         faces = self.track(lambda: bmesh.ops.create_cube(self.bm, size=1.0, matrix=m))
         self.assign(faces, mat, **kw)
         return faces
@@ -373,6 +387,95 @@ def build_car():
     return b.finish()
 
 
+SKIN_TONE = (0.42, 0.31, 0.25)
+NO_SNOW = 0.0
+
+
+def build_player():
+    """Игрок в парке с капюшоном и рюкзаком. Рост ~1.86 м, ноги в начале координат, лицом в +X."""
+    b = Builder("SM_Player")
+    pants, boots = (0.10, 0.10, 0.12), (0.05, 0.04, 0.035)
+    for y in (-0.12, 0.12):
+        b.box((0.0, y, 0.48), (0.2, 0.18, 0.8), "MI_Plain", tint=pants)
+        b.box((0.04, y, 0.07), (0.3, 0.2, 0.14), "MI_Plain", tint=boots)
+    # парка: корпус чуть расширяется книзу
+    b.box((0.0, 0.0, 1.17), (0.34, 0.5, 0.66), "MI_Parka", jitter=0.04)
+    b.box((0.0, 0.0, 0.9), (0.38, 0.54, 0.16), "MI_Parka", jitter=0.04)
+    # руки слегка разведены
+    for side in (-1, 1):
+        b.obox((0.0, side * 0.31, 1.46), (0, side * -8), (0, 0, -0.3), (0.16, 0.15, 0.6), "MI_Parka")
+        b.obox((0.0, side * 0.31, 1.46), (0, side * -8), (0.01, 0, -0.66), (0.1, 0.1, 0.12), "MI_Plain",
+               tint=SKIN_TONE)
+    # голова и капюшон (лицо открыто спереди)
+    b.box((0.03, 0.0, 1.66), (0.22, 0.2, 0.25), "MI_Plain", tint=SKIN_TONE)
+    b.box((-0.05, 0.0, 1.7), (0.22, 0.29, 0.33), "MI_Parka")
+    b.box((0.0, 0.0, 1.85), (0.3, 0.29, 0.06), "MI_Parka")
+    fx = 0.03 + 0.111
+    for y in (-0.05, 0.05):
+        b.quad([(fx, y - 0.02, 1.67), (fx, y + 0.02, 1.67), (fx, y + 0.02, 1.7), (fx, y - 0.02, 1.7)],
+               "MI_Plain", tint=(0.01, 0.01, 0.01))
+    # рюкзак
+    b.box((-0.25, 0.0, 1.2), (0.16, 0.36, 0.46), "MI_Plain", tint=(0.16, 0.14, 0.09))
+    return b.finish()
+
+
+def build_skinwalker():
+    """Скинволкер: ~2.5 м, тощий, сгорбленный, длинные руки, звериный череп со светящимися глазами.
+    Ноги в начале координат, лицом в +X."""
+    b = Builder("SM_Skinwalker")
+    skin, bone = (0.2, 0.17, 0.15), (0.62, 0.58, 0.5)
+    for side in (-1, 1):
+        y = side * 0.16
+        # бедро назад, голень вперёд — «звериные» колени
+        b.obox((0.0, y, 1.18), (-25, 0), (0, 0, -0.32), (0.13, 0.12, 0.66), "MI_Skin", tint=skin, jitter=0.05)
+        b.obox((0.28, y, 0.6), (20, 0), (0, 0, -0.3), (0.1, 0.1, 0.62), "MI_Skin", tint=skin)
+        b.box((0.24, y, 0.04), (0.36, 0.11, 0.08), "MI_Skin", tint=skin)
+        for k in (-1, 0, 1):
+            b.cone((0.45, y + k * 0.035, 0.03), 0.02, 0.0, 0.12, 4, "MI_Bone", tint=bone,
+                   rot=Matrix.Rotation(math.radians(90), 4, 'Y'))
+    b.box((0.0, 0.0, 1.2), (0.24, 0.38, 0.2), "MI_Skin", tint=skin)
+    # торс наклонён вперёд, видны рёбра
+    b.obox((0.0, 0.0, 1.25), (35, 0), (0, 0, 0.42), (0.22, 0.42, 0.85), "MI_Skin", tint=skin, jitter=0.08)
+    for k in range(4):
+        b.obox((0.0, 0.0, 1.25), (35, 0), (0.115, 0, 0.3 + k * 0.14), (0.02, 0.36, 0.035), "MI_Bone",
+               tint=(0.45, 0.42, 0.37))
+    shoulder_x, shoulder_z = 0.0 + math.sin(math.radians(35)) * 0.8, 1.25 + math.cos(math.radians(35)) * 0.8
+    # длинные руки до колен с когтями
+    for side in (-1, 1):
+        sy = side * 0.27
+        b.obox((shoulder_x, sy, shoulder_z), (-12, side * -6), (0, 0, -0.42), (0.09, 0.09, 0.84), "MI_Skin",
+               tint=skin)
+        ex = shoulder_x + math.sin(math.radians(12)) * 0.84
+        ez = shoulder_z - math.cos(math.radians(12)) * 0.84
+        b.obox((ex, sy + side * 0.03, ez), (-30, 0), (0, 0, -0.4), (0.075, 0.075, 0.8), "MI_Skin", tint=skin)
+        hx = ex - math.sin(math.radians(-30)) * 0.8
+        hz = ez - math.cos(math.radians(-30)) * 0.8
+        b.box((hx, sy + side * 0.03, hz), (0.12, 0.1, 0.1), "MI_Skin", tint=skin)
+        for k in (-1, 0, 1):
+            b.cone((hx + 0.03, sy + side * 0.03 + k * 0.035, hz - 0.14), 0.018, 0.0, 0.22, 4, "MI_Bone",
+                   tint=bone, rot=Matrix.Rotation(math.radians(180), 4, 'Y'))
+    # шея и звериный череп
+    nx, nz = shoulder_x + 0.12, shoulder_z + 0.08
+    b.obox((nx, 0.0, nz), (55, 0), (0, 0, 0.12), (0.1, 0.12, 0.26), "MI_Skin", tint=skin)
+    hx, hz = nx + 0.3, nz + 0.14
+    b.box((hx, 0.0, hz), (0.34, 0.24, 0.24), "MI_Bone", tint=bone, jitter=0.04)
+    b.box((hx + 0.27, 0.0, hz - 0.05), (0.26, 0.15, 0.12), "MI_Bone", tint=bone)
+    b.box((hx + 0.24, 0.0, hz - 0.13), (0.2, 0.13, 0.05), "MI_Bone", tint=(0.4, 0.37, 0.32))
+    for side in (-1, 1):
+        # глазницы светятся
+        ey = side * 0.121
+        b.quad([(hx + 0.06, ey, hz + 0.01), (hx + 0.13, ey, hz + 0.01), (hx + 0.13, ey, hz + 0.06),
+                (hx + 0.06, ey, hz + 0.06)][::-side], "MI_Glow", tint=(0.95, 0.85, 0.55))
+        # уши-рога
+        b.cone((hx - 0.08, side * 0.1, hz + 0.25), 0.05, 0.0, 0.32, 4, "MI_Bone", tint=bone,
+               rot=Matrix.Rotation(math.radians(-25), 4, 'Y') @ Matrix.Rotation(math.radians(side * 15), 4, 'X'))
+    # рваная шкура на спине
+    for k in range(5):
+        b.obox((0.0, (k - 2) * 0.1, 1.25), (35, rnd.uniform(-8, 8)), (-0.14, 0, 0.5 - rnd.uniform(0, 0.25)),
+               (0.04, 0.12, 0.7 + rnd.uniform(0, 0.3)), "MI_Skin", tint=(0.14, 0.12, 0.1), jitter=0.1)
+    return b.finish()
+
+
 # ------------------------------------------------------------------ раскладка
 
 def rotate2(x, y, yaw_deg):
@@ -485,10 +588,12 @@ def main():
         build_house("SM_HouseB", (0.42, 0.42, 0.46), False),
         build_car(),
     ]
+    # раскладка до персонажей — их случайные числа не сдвигают ёлки и дома
+    layout = make_layout(probes)
+    objects += [build_player(), build_skinwalker()]
     for obj in objects:
         export(obj)
 
-    layout = make_layout(probes)
     layout["materials"] = {name: tex for name, (tex, _) in MATERIALS.items()}
     layout["mesh_materials"] = {o.name: [m.name for m in o.data.materials] for o in objects}
     with open(os.path.join(EXPORT_DIR, "layout.json"), "w", encoding="utf-8") as fh:

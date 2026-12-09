@@ -1,9 +1,13 @@
 #include "HorrorHUD.h"
 
 #include "HorrorCharacter.h"
+#include "HorrorPlayerState.h"
+#include "Skinwalker.h"
 #include "SurvivalComponent.h"
+#include "GameFramework/GameStateBase.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "EngineUtils.h"
@@ -21,23 +25,34 @@ void AHorrorHUD::BeginPlay()
 	SetupAutoShot();
 }
 
+static APlayerController* AutoShotPC()
+{
+	UWorld* World = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetWorld() : nullptr;
+	return World ? World->GetFirstPlayerController() : nullptr;
+}
+
 void AHorrorHUD::SetupAutoShot()
 {
 	// Тестовый режим: -AutoShot [-AutoShotYaw=90] [-AutoShotName=x]
 	// Через 10 с делает скриншот в Saved/AutoShots и закрывает игру.
 	const TCHAR* Cmd = FCommandLine::Get();
-	if (!FParse::Param(Cmd, TEXT("AutoShot")))
+	// Таймеры живут в GameInstance и переживают перезапуск карты — ставим их один раз на процесс
+	static bool bScheduled = false;
+	if (!FParse::Param(Cmd, TEXT("AutoShot")) || bScheduled)
 	{
 		return;
 	}
+	bScheduled = true;
 
 	float Yaw = 0.f;
 	const bool bHasYaw = FParse::Value(Cmd, TEXT("AutoShotYaw="), Yaw);
 	FString Name = TEXT("autoshot");
 	FParse::Value(Cmd, TEXT("AutoShotName="), Name);
+	float ShotTime = 10.f;
+	FParse::Value(Cmd, TEXT("AutoShotTime="), ShotTime);
 	const FString Path = FPaths::ProjectSavedDir() / TEXT("AutoShots") / (Name + TEXT(".png"));
 
-	FTimerHandle AimHandle, MoveHandle, ShotHandle, QuitHandle;
+	FTimerHandle AimHandle, MoveHandle, ShotHandle, FaceHandle, QuitHandle;
 
 	// -AutoShotAt=x,y,z,yaw — перенести игрока в точку (см) и повернуть
 	FString At;
@@ -49,9 +64,9 @@ void AHorrorHUD::SetupAutoShot()
 		{
 			const FVector Loc(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), FCString::Atof(*Parts[2]));
 			const float AtYaw = FCString::Atof(*Parts[3]);
-			GetWorldTimerManager().SetTimer(MoveHandle, [this, Loc, AtYaw]()
+			GetWorldTimerManager().SetTimer(MoveHandle, [Loc, AtYaw]()
 			{
-				if (APlayerController* PC = GetOwningPlayerController())
+				if (APlayerController* PC = AutoShotPC())
 				{
 					if (APawn* Pawn = PC->GetPawn())
 					{
@@ -65,9 +80,9 @@ void AHorrorHUD::SetupAutoShot()
 
 	if (bHasYaw)
 	{
-		GetWorldTimerManager().SetTimer(AimHandle, [this, Yaw]()
+		GetWorldTimerManager().SetTimer(AimHandle, [Yaw]()
 		{
-			if (APlayerController* PC = GetOwningPlayerController())
+			if (APlayerController* PC = AutoShotPC())
 			{
 				FRotator Rot = PC->GetControlRotation();
 				Rot.Yaw += Yaw;
@@ -75,17 +90,34 @@ void AHorrorHUD::SetupAutoShot()
 			}
 		}, 8.f, false);
 	}
-	GetWorldTimerManager().SetTimer(ShotHandle, [Path]()
+	// -AutoShotFaceSkinwalker — перед снимком повернуться к скинволкеру
+	const bool bFace = FParse::Param(Cmd, TEXT("AutoShotFaceSkinwalker"));
+	GetWorldTimerManager().SetTimer(ShotHandle, [bFace]()
+	{
+		if (bFace)
+		{
+			APlayerController* PC = AutoShotPC();
+			if (PC && PC->GetPawn())
+			{
+				if (TActorIterator<ASkinwalker> It(PC->GetWorld()); It)
+				{
+					const FVector From = PC->GetPawn()->GetPawnViewLocation();
+					PC->SetControlRotation((It->GetActorLocation() - From).Rotation());
+				}
+			}
+		}
+	}, FMath::Max(ShotTime - 0.4f, 0.1f), false);
+	GetWorldTimerManager().SetTimer(FaceHandle, [Path]()
 	{
 		FScreenshotRequest::RequestScreenshot(Path, true, false);
-	}, 10.f, false);
-	GetWorldTimerManager().SetTimer(QuitHandle, [this]()
+	}, ShotTime, false);
+	GetWorldTimerManager().SetTimer(QuitHandle, []()
 	{
-		if (APlayerController* PC = GetOwningPlayerController())
+		if (APlayerController* PC = AutoShotPC())
 		{
 			PC->ConsoleCommand(TEXT("quit"));
 		}
-	}, 12.f, false);
+	}, ShotTime + 2.f, false);
 }
 
 void AHorrorHUD::SetupFog()
@@ -116,23 +148,87 @@ void AHorrorHUD::SetupFog()
 	}
 }
 
+void AHorrorHUD::DrawCentered(const FString& Text, float Y, const FLinearColor& Color, float Scale)
+{
+	UFont* Font = GEngine ? GEngine->GetMediumFont() : nullptr;
+	float W = 0.f, H = 0.f;
+	GetTextSize(Text, W, H, Font, Scale);
+	DrawText(Text, FLinearColor(0.f, 0.f, 0.f, 0.8f), (Canvas->SizeX - W) * 0.5f + 2.f, Y + 2.f, Font, Scale);
+	DrawText(Text, Color, (Canvas->SizeX - W) * 0.5f, Y, Font, Scale);
+}
+
 void AHorrorHUD::DrawHUD()
 {
 	Super::DrawHUD();
+	if (!Canvas)
+	{
+		return;
+	}
+
+	const APlayerController* PC = GetOwningPlayerController();
+	const AHorrorPlayerState* MyState = PC ? PC->GetPlayerState<AHorrorPlayerState>() : nullptr;
+
+	// Забрали всех — конец
+	bool bAnyoneLeft = false;
+	if (const AGameStateBase* GS = GetWorld()->GetGameState())
+	{
+		for (const APlayerState* PS : GS->PlayerArray)
+		{
+			const AHorrorPlayerState* HPS = Cast<AHorrorPlayerState>(PS);
+			bAnyoneLeft |= HPS && !HPS->IsTaken();
+		}
+	}
+	if (!bAnyoneLeft && MyState)
+	{
+		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.6f), 0.f, 0.f, Canvas->SizeX, Canvas->SizeY);
+		DrawCentered(TEXT("СКИНВОЛКЕР ЗАБРАЛ ВСЕХ"), Canvas->SizeY * 0.4f, FLinearColor(0.85f, 0.1f, 0.1f), 2.f);
+		DrawCentered(TEXT("Перезапуск..."), Canvas->SizeY * 0.4f + 60.f, FLinearColor::White, 1.f);
+		return;
+	}
+	if (MyState && MyState->IsTaken())
+	{
+		DrawCentered(TEXT("Тебя забрал скинволкер"), Canvas->SizeY * 0.15f, FLinearColor(0.85f, 0.1f, 0.1f), 1.6f);
+		DrawCentered(TEXT("Теперь он ходит в твоём облике. Друзья тебя не слышат."), Canvas->SizeY * 0.15f + 45.f,
+			FLinearColor(0.8f, 0.8f, 0.8f), 1.f);
+		return;
+	}
 
 	const AHorrorCharacter* Character = Cast<AHorrorCharacter>(GetOwningPawn());
 	const USurvivalComponent* Survival = Character ? Character->GetSurvival() : nullptr;
-	if (!Survival || !Canvas)
+	if (!Survival)
 	{
 		return;
 	}
 
 	const float X = 30.f;
 	const float Y = Canvas->SizeY - 80.f;
-
-	// «Холод» и «Рассудок» — юникод-коды, чтобы не зависеть от кодировки исходника
 	DrawBar(X, Y, Survival->GetColdAlpha(), FLinearColor(0.5f, 0.75f, 1.f), TEXT("Холод"));
 	DrawBar(X, Y + 30.f, Survival->GetSanity() / 100.f, FLinearColor(0.85f, 0.3f, 0.3f), TEXT("Рассудок"));
+
+	switch (Character->GetSurvivorState())
+	{
+	case ESurvivorState::Dragged:
+		DrawCentered(TEXT("Тебя тащат в лес! Зови на помощь!"), Canvas->SizeY * 0.3f, FLinearColor(0.95f, 0.15f, 0.1f), 1.5f);
+		break;
+	case ESurvivorState::Stunned:
+		DrawCentered(TEXT("Ты оглушён..."), Canvas->SizeY * 0.3f, FLinearColor(0.9f, 0.6f, 0.5f), 1.3f);
+		break;
+	default:
+		break;
+	}
+
+	const FString Hint = Character->GetInteractHint();
+	if (!Hint.IsEmpty())
+	{
+		DrawCentered(Hint, Canvas->SizeY * 0.62f, FLinearColor(1.f, 0.95f, 0.8f), 1.2f);
+	}
+
+	// Подсказка по управлению в первые секунды
+	if (GetWorld()->GetTimeSeconds() < 25.f)
+	{
+		DrawText(TEXT("WASD — идти, Shift — бег, F — фонарик, E — действие"), FLinearColor(1.f, 1.f, 1.f, 0.8f),
+			30.f, 30.f, GEngine ? GEngine->GetSmallFont() : nullptr);
+	}
 }
 
 void AHorrorHUD::DrawBar(float X, float Y, float Alpha, const FLinearColor& Color, const FString& Label)

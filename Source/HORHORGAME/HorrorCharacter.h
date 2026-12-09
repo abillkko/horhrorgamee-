@@ -5,14 +5,31 @@
 #include "InputActionValue.h"
 #include "HorrorCharacter.generated.h"
 
+class ASkinwalker;
 class UCameraComponent;
 class UInputAction;
 class UInputMappingContext;
+class UMaterialInstanceDynamic;
+class USoundAttenuation;
+class USpotLightComponent;
+class UStaticMesh;
+class UStaticMeshComponent;
 class USurvivalComponent;
+class UVOIPTalker;
+
+/** Что сейчас с игроком. */
+UENUM(BlueprintType)
+enum class ESurvivorState : uint8
+{
+	Alive,
+	Stunned,   // оглушён, лежит
+	Dragged    // скинволкер тащит его в лес
+};
 
 /**
- * Игрок от первого лица. Управление создаётся прямо в коде
- * (WASD, мышь, пробел — прыжок, Shift — бег), без ассетов.
+ * Игрок от первого лица. Управление создаётся прямо в коде, без ассетов:
+ * WASD, мышь, пробел — прыжок, Shift — бег, F — фонарик, E — действие.
+ * Другие игроки видят его тело (куртка своего цвета) и слышат голос вблизи.
  */
 UCLASS()
 class HORHORGAME_API AHorrorCharacter : public ACharacter
@@ -22,6 +39,7 @@ class HORHORGAME_API AHorrorCharacter : public ACharacter
 public:
 	AHorrorCharacter();
 
+	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 	virtual void PawnClientRestart() override;
@@ -30,9 +48,39 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Horror")
 	USurvivalComponent* GetSurvival() const { return Survival; }
 
+	UFUNCTION(BlueprintPure, Category = "Horror")
+	ESurvivorState GetSurvivorState() const { return SurvivorState; }
+
+	UFUNCTION(BlueprintPure, Category = "Horror")
+	bool IsAlive() const { return SurvivorState == ESurvivorState::Alive; }
+
+	int32 GetColorIndex() const;
+
+	/** Сервер: скинволкер схватил и тащит. */
+	void SetDragged(ASkinwalker* By);
+
+	/** Сервер: отпустили — игрок лежит оглушённый StunSeconds секунд. */
+	void ReleaseFromDrag(float StunSeconds);
+
+	/** Сервер: встать (сам или товарищ поднял). */
+	void Recover();
+
+	/** Подсказка для HUD (только у своего игрока). */
+	FString GetInteractHint() const;
+
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Horror")
 	TObjectPtr<UCameraComponent> Camera;
+
+	/** Тело, которое видят другие (себя игрок не видит). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Horror")
+	TObjectPtr<UStaticMeshComponent> Body;
+
+	UPROPERTY(EditAnywhere, Category = "Horror")
+	TSoftObjectPtr<UStaticMesh> BodyMesh;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Horror")
+	TObjectPtr<USpotLightComponent> Flashlight;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Horror")
 	TObjectPtr<USurvivalComponent> Survival;
@@ -47,20 +95,62 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Horror|Movement")
 	float FrozenSpeedMultiplier = 0.5f;
 
+	/** Дальше этого расстояния голос не слышно, см. */
+	UPROPERTY(EditAnywhere, Category = "Horror|Voice")
+	float VoiceRange = 2700.f;
+
 private:
 	void BuildInput();
 	void Move(const FInputActionValue& Value);
 	void Look(const FInputActionValue& Value);
+	void DoJump();
 	void StartSprint();
 	void StopSprint();
+	void Interact();
+	void ToggleFlashlight();
 	void UpdateSpeed();
-	void UpdateScreenEffects();
+	void UpdateScreenEffects(float DeltaSeconds);
+	void UpdateColor();
+	void UpdateVoice();
+	void ApplySurvivorState();
 
 	UFUNCTION(Server, Reliable)
 	void ServerSetSprinting(bool bNewSprinting);
 
+	UFUNCTION(Server, Reliable)
+	void ServerInteract();
+
+	UFUNCTION(Server, Reliable)
+	void ServerSetFlashlight(bool bOn);
+
+	UFUNCTION()
+	void OnRep_SurvivorState();
+
+	UFUNCTION()
+	void OnRep_Flashlight();
+
 	UPROPERTY(Replicated)
 	bool bSprinting = false;
+
+	UPROPERTY(ReplicatedUsing = OnRep_SurvivorState)
+	ESurvivorState SurvivorState = ESurvivorState::Alive;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Flashlight)
+	bool bFlashlightOn = true;
+
+	int32 AppliedColor = INDEX_NONE;
+	float CaptureFx = 0.f;
+	bool bStartedTalking = false;
+	FTimerHandle RecoverHandle;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> ParkaMaterial;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UVOIPTalker> Talker;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USoundAttenuation> VoiceAttenuation;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInputMappingContext> MappingContext;
@@ -76,4 +166,10 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> SprintAction;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> InteractAction;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> FlashlightAction;
 };

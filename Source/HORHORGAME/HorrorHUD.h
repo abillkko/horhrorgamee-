@@ -16,6 +16,7 @@ public:
 
 private:
 	void DrawBar(float X, float Y, float Alpha, const FLinearColor& Color, const FString& Label);
+	void DrawCentered(const FString& Text, float Y, const FLinearColor& Color, float Scale);
 	void SetupFog();
 	void SetupAutoShot();
 };

@@ -1,16 +1,27 @@
 #include "HorrorCharacter.h"
 
+#include "HorrorPlayerState.h"
+#include "Skinwalker.h"
 #include "SurvivalComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
-#include "GameFramework/CharacterMovementComponent.h"
-#include "GameFramework/PlayerController.h"
+#include "Components/SpotLightComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "EngineUtils.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
+#include "Net/VoiceConfig.h"
+#include "Sound/SoundAttenuation.h"
+#include "TimerManager.h"
+#include "UObject/ConstructorHelpers.h"
 
 AHorrorCharacter::AHorrorCharacter()
 {
@@ -24,6 +35,26 @@ AHorrorCharacter::AHorrorCharacter()
 	Camera->bUsePawnControlRotation = true;
 	Camera->SetFieldOfView(80.f);
 
+	Body = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Body"));
+	Body->SetupAttachment(GetCapsuleComponent());
+	Body->SetRelativeLocation(FVector(0.f, 0.f, -90.f));
+	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Body->SetOwnerNoSee(true);
+	Body->SetCanEverAffectNavigation(false);
+	// Модель грузится в BeginPlay: жёсткая ссылка из конструктора не дала бы скрипту карты пересоздавать её
+	BodyMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Environment/Meshes/SM_Player.SM_Player")));
+
+	// Фонарик в руке — светит туда, куда смотрит игрок
+	Flashlight = CreateDefaultSubobject<USpotLightComponent>(TEXT("Flashlight"));
+	Flashlight->SetupAttachment(GetCapsuleComponent());
+	Flashlight->SetRelativeLocation(FVector(25.f, 18.f, 45.f));
+	Flashlight->IntensityUnits = ELightUnits::Candelas;
+	Flashlight->Intensity = 110.f;
+	Flashlight->AttenuationRadius = 2600.f;
+	Flashlight->InnerConeAngle = 9.f;
+	Flashlight->OuterConeAngle = 24.f;
+	Flashlight->LightColor = FColor(255, 238, 205);
+
 	Survival = CreateDefaultSubobject<USurvivalComponent>(TEXT("Survival"));
 
 	bUseControllerRotationYaw = true;
@@ -36,6 +67,23 @@ void AHorrorCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AHorrorCharacter, bSprinting);
+	DOREPLIFETIME(AHorrorCharacter, SurvivorState);
+	DOREPLIFETIME(AHorrorCharacter, bFlashlightOn);
+}
+
+void AHorrorCharacter::BeginPlay()
+{
+	Super::BeginPlay();
+	if (UStaticMesh* LoadedBody = BodyMesh.LoadSynchronous())
+	{
+		Body->SetStaticMesh(LoadedBody);
+	}
+}
+
+int32 AHorrorCharacter::GetColorIndex() const
+{
+	const AHorrorPlayerState* PS = GetPlayerState<AHorrorPlayerState>();
+	return PS ? PS->ColorIndex : 0;
 }
 
 // ---------------------------------------------------------------- Input
@@ -47,17 +95,18 @@ void AHorrorCharacter::BuildInput()
 		return;
 	}
 
-	MoveAction = NewObject<UInputAction>(this, TEXT("IA_Move"));
-	MoveAction->ValueType = EInputActionValueType::Axis2D;
-
-	LookAction = NewObject<UInputAction>(this, TEXT("IA_Look"));
-	LookAction->ValueType = EInputActionValueType::Axis2D;
-
-	JumpAction = NewObject<UInputAction>(this, TEXT("IA_Jump"));
-	JumpAction->ValueType = EInputActionValueType::Boolean;
-
-	SprintAction = NewObject<UInputAction>(this, TEXT("IA_Sprint"));
-	SprintAction->ValueType = EInputActionValueType::Boolean;
+	auto MakeAction = [this](const TCHAR* Name, EInputActionValueType Type)
+	{
+		UInputAction* Action = NewObject<UInputAction>(this, Name);
+		Action->ValueType = Type;
+		return Action;
+	};
+	MoveAction = MakeAction(TEXT("IA_Move"), EInputActionValueType::Axis2D);
+	LookAction = MakeAction(TEXT("IA_Look"), EInputActionValueType::Axis2D);
+	JumpAction = MakeAction(TEXT("IA_Jump"), EInputActionValueType::Boolean);
+	SprintAction = MakeAction(TEXT("IA_Sprint"), EInputActionValueType::Boolean);
+	InteractAction = MakeAction(TEXT("IA_Interact"), EInputActionValueType::Boolean);
+	FlashlightAction = MakeAction(TEXT("IA_Flashlight"), EInputActionValueType::Boolean);
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Horror"));
 
@@ -85,6 +134,8 @@ void AHorrorCharacter::BuildInput()
 	MappingContext->MapKey(LookAction, EKeys::Mouse2D);
 	MappingContext->MapKey(JumpAction, EKeys::SpaceBar);
 	MappingContext->MapKey(SprintAction, EKeys::LeftShift);
+	MappingContext->MapKey(InteractAction, EKeys::E);
+	MappingContext->MapKey(FlashlightAction, EKeys::F);
 }
 
 void AHorrorCharacter::PawnClientRestart()
@@ -92,13 +143,19 @@ void AHorrorCharacter::PawnClientRestart()
 	Super::PawnClientRestart();
 	BuildInput();
 
-	if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
 		if (UEnhancedInputLocalPlayerSubsystem* Subsystem =
 				ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
 		{
 			Subsystem->RemoveMappingContext(MappingContext);
 			Subsystem->AddMappingContext(MappingContext, 0);
+		}
+		// Открытый микрофон: голос передаётся всё время, слышно его только рядом
+		if (!bStartedTalking)
+		{
+			PC->ToggleSpeaking(true);
+			bStartedTalking = true;
 		}
 	}
 }
@@ -111,14 +168,20 @@ void AHorrorCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 	UEnhancedInputComponent* Input = CastChecked<UEnhancedInputComponent>(PlayerInputComponent);
 	Input->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AHorrorCharacter::Move);
 	Input->BindAction(LookAction, ETriggerEvent::Triggered, this, &AHorrorCharacter::Look);
-	Input->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
+	Input->BindAction(JumpAction, ETriggerEvent::Started, this, &AHorrorCharacter::DoJump);
 	Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
 	Input->BindAction(SprintAction, ETriggerEvent::Started, this, &AHorrorCharacter::StartSprint);
 	Input->BindAction(SprintAction, ETriggerEvent::Completed, this, &AHorrorCharacter::StopSprint);
+	Input->BindAction(InteractAction, ETriggerEvent::Started, this, &AHorrorCharacter::Interact);
+	Input->BindAction(FlashlightAction, ETriggerEvent::Started, this, &AHorrorCharacter::ToggleFlashlight);
 }
 
 void AHorrorCharacter::Move(const FInputActionValue& Value)
 {
+	if (!IsAlive())
+	{
+		return;
+	}
 	const FVector2D Axis = Value.Get<FVector2D>();
 	AddMovementInput(GetActorForwardVector(), Axis.Y);
 	AddMovementInput(GetActorRightVector(), Axis.X);
@@ -129,6 +192,14 @@ void AHorrorCharacter::Look(const FInputActionValue& Value)
 	const FVector2D Axis = Value.Get<FVector2D>();
 	AddControllerYawInput(Axis.X);
 	AddControllerPitchInput(-Axis.Y);
+}
+
+void AHorrorCharacter::DoJump()
+{
+	if (IsAlive())
+	{
+		Jump();
+	}
 }
 
 void AHorrorCharacter::StartSprint()
@@ -148,16 +219,179 @@ void AHorrorCharacter::ServerSetSprinting_Implementation(bool bNewSprinting)
 	bSprinting = bNewSprinting;
 }
 
+void AHorrorCharacter::ToggleFlashlight()
+{
+	bFlashlightOn = !bFlashlightOn;
+	OnRep_Flashlight();
+	ServerSetFlashlight(bFlashlightOn);
+}
+
+void AHorrorCharacter::ServerSetFlashlight_Implementation(bool bOn)
+{
+	bFlashlightOn = bOn;
+	OnRep_Flashlight();
+}
+
+void AHorrorCharacter::OnRep_Flashlight()
+{
+	Flashlight->SetVisibility(bFlashlightOn && SurvivorState != ESurvivorState::Dragged);
+}
+
+void AHorrorCharacter::Interact()
+{
+	ServerInteract();
+}
+
+void AHorrorCharacter::ServerInteract_Implementation()
+{
+	if (!IsAlive())
+	{
+		return;
+	}
+	// Сначала — скинволкер рядом (отбить товарища, отбиться, проверить «товарища»)
+	for (TActorIterator<ASkinwalker> It(GetWorld()); It; ++It)
+	{
+		if (It->ReactToConfront(this))
+		{
+			return;
+		}
+	}
+	// Поднять оглушённого товарища
+	for (TActorIterator<AHorrorCharacter> It(GetWorld()); It; ++It)
+	{
+		if (*It != this && It->GetSurvivorState() == ESurvivorState::Stunned && GetDistanceTo(*It) < 250.f)
+		{
+			It->Recover();
+			return;
+		}
+	}
+}
+
+FString AHorrorCharacter::GetInteractHint() const
+{
+	if (!IsAlive())
+	{
+		return FString();
+	}
+	for (TActorIterator<ASkinwalker> It(GetWorld()); It; ++It)
+	{
+		const float Dist = GetDistanceTo(*It);
+		switch (It->GetState())
+		{
+		case ESkinwalkerState::Dragging:
+			if (Dist < 450.f) return TEXT("[E] Отбить товарища!");
+			break;
+		case ESkinwalkerState::Hunting:
+			if (Dist < 350.f) return TEXT("[E] Отбиваться");
+			break;
+		case ESkinwalkerState::Disguised:
+			if (Dist < 350.f) return TEXT("[E] Проверить");
+			break;
+		default:
+			break;
+		}
+	}
+	for (TActorIterator<AHorrorCharacter> It(GetWorld()); It; ++It)
+	{
+		if (*It == this)
+		{
+			continue;
+		}
+		const float Dist = GetDistanceTo(*It);
+		if (It->GetSurvivorState() == ESurvivorState::Stunned && Dist < 250.f)
+		{
+			return TEXT("[E] Поднять");
+		}
+		if (It->IsAlive() && Dist < 350.f)
+		{
+			// Как и у переодетого скинволкера — по подсказке их не отличить
+			return TEXT("[E] Проверить");
+		}
+	}
+	return FString();
+}
+
+// ---------------------------------------------------------------- Схватили / отпустили
+
+void AHorrorCharacter::SetDragged(ASkinwalker* By)
+{
+	if (!HasAuthority() || !By)
+	{
+		return;
+	}
+	GetWorldTimerManager().ClearTimer(RecoverHandle);
+	SurvivorState = ESurvivorState::Dragged;
+	ApplySurvivorState();
+	AttachToActor(By, FAttachmentTransformRules::KeepWorldTransform);
+	// Волочится по снегу за чудовищем, лицом назад
+	SetActorRelativeLocation(FVector(-110.f, 0.f, -60.f));
+	SetActorRelativeRotation(FRotator(0.f, 180.f, 0.f));
+}
+
+void AHorrorCharacter::ReleaseFromDrag(float StunSeconds)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+	DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+	SetActorRotation(FRotator(0.f, GetActorRotation().Yaw, 0.f));
+	SetActorLocation(GetActorLocation() + FVector(0.f, 0.f, 80.f), false, nullptr, ETeleportType::TeleportPhysics);
+	SurvivorState = ESurvivorState::Stunned;
+	ApplySurvivorState();
+	GetWorldTimerManager().SetTimer(RecoverHandle, this, &AHorrorCharacter::Recover, FMath::Max(StunSeconds, 0.1f));
+}
+
+void AHorrorCharacter::Recover()
+{
+	if (!HasAuthority() || SurvivorState == ESurvivorState::Dragged)
+	{
+		return;
+	}
+	GetWorldTimerManager().ClearTimer(RecoverHandle);
+	SurvivorState = ESurvivorState::Alive;
+	ApplySurvivorState();
+}
+
+void AHorrorCharacter::OnRep_SurvivorState()
+{
+	ApplySurvivorState();
+}
+
+void AHorrorCharacter::ApplySurvivorState()
+{
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+	if (SurvivorState == ESurvivorState::Alive)
+	{
+		if (Movement->MovementMode == MOVE_None)
+		{
+			Movement->SetMovementMode(MOVE_Walking);
+		}
+	}
+	else
+	{
+		Movement->StopMovementImmediately();
+		Movement->DisableMovement();
+	}
+	SetActorEnableCollision(SurvivorState != ESurvivorState::Dragged);
+	OnRep_Flashlight();
+}
+
 // ---------------------------------------------------------------- Tick
 
 void AHorrorCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	UpdateSpeed();
+	UpdateColor();
+	UpdateVoice();
+
+	// Фонарик смотрит туда же, куда игрок (у чужих — по реплицированному наклону головы)
+	Flashlight->SetWorldRotation(GetBaseAimRotation());
 
 	if (IsLocallyControlled())
 	{
-		UpdateScreenEffects();
+		UpdateScreenEffects(DeltaSeconds);
 	}
 }
 
@@ -168,7 +402,54 @@ void AHorrorCharacter::UpdateSpeed()
 	GetCharacterMovement()->MaxWalkSpeed = Base * FMath::Lerp(1.f, FrozenSpeedMultiplier, ColdAlpha);
 }
 
-void AHorrorCharacter::UpdateScreenEffects()
+void AHorrorCharacter::UpdateColor()
+{
+	const AHorrorPlayerState* PS = GetPlayerState<AHorrorPlayerState>();
+	if (!PS || !Body || PS->ColorIndex == AppliedColor)
+	{
+		return;
+	}
+	if (!ParkaMaterial)
+	{
+		int32 Slot = Body->GetMaterialIndex(TEXT("MI_Parka"));
+		ParkaMaterial = Body->CreateDynamicMaterialInstance(Slot == INDEX_NONE ? 0 : Slot);
+	}
+	if (ParkaMaterial)
+	{
+		ParkaMaterial->SetVectorParameterValue(TEXT("Tint"), AHorrorPlayerState::GetParkaColor(PS->ColorIndex));
+	}
+	AppliedColor = PS->ColorIndex;
+}
+
+void AHorrorCharacter::UpdateVoice()
+{
+	// Голос чужого игрока звучит из его тела и затихает с расстоянием
+	if (Talker || IsLocallyControlled() || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+	APlayerState* PS = GetPlayerState();
+	if (!PS)
+	{
+		return;
+	}
+	Talker = UVOIPTalker::CreateTalkerForPlayer(PS);
+	if (!Talker)
+	{
+		return;
+	}
+	VoiceAttenuation = NewObject<USoundAttenuation>(this);
+	FSoundAttenuationSettings& Att = VoiceAttenuation->Attenuation;
+	Att.bAttenuate = true;
+	Att.bSpatialize = true;
+	Att.AttenuationShape = EAttenuationShape::Sphere;
+	Att.AttenuationShapeExtents = FVector(250.f, 0.f, 0.f);
+	Att.FalloffDistance = FMath::Max(VoiceRange - 250.f, 100.f);
+	Talker->Settings.AttenuationSettings = VoiceAttenuation;
+	Talker->Settings.ComponentToAttachTo = Body;
+}
+
+void AHorrorCharacter::UpdateScreenEffects(float DeltaSeconds)
 {
 	if (!Survival || !Camera)
 	{
@@ -178,24 +459,29 @@ void AHorrorCharacter::UpdateScreenEffects()
 	const float ColdAlpha = Survival->GetColdAlpha();
 	const float HallucinationAlpha = Survival->GetHallucinationAlpha();
 	const float Time = GetWorld()->GetTimeSeconds();
+	CaptureFx = FMath::FInterpTo(CaptureFx, IsAlive() ? 0.f : 1.f, DeltaSeconds, 2.f);
 
 	FPostProcessSettings& PP = Camera->PostProcessSettings;
 	Camera->PostProcessBlendWeight = 1.f;
 
-	// Холод: картинка выцветает и синеет, края темнеют
-	const float Saturation = FMath::Lerp(0.85f, 0.25f, ColdAlpha);
+	// Холод: картинка выцветает и синеет, края темнеют. Схватили — всё краснеет и меркнет.
+	const float Saturation = FMath::Lerp(FMath::Lerp(0.85f, 0.25f, ColdAlpha), 0.15f, CaptureFx);
 	PP.bOverride_ColorSaturation = true;
 	PP.ColorSaturation = FVector4(Saturation, Saturation, Saturation, 1.f);
 	PP.bOverride_ColorGain = true;
-	PP.ColorGain = FVector4(FMath::Lerp(1.f, 0.8f, ColdAlpha), FMath::Lerp(1.f, 0.9f, ColdAlpha), 1.f, 1.f);
+	PP.ColorGain = FVector4(
+		FMath::Lerp(1.f, 0.8f, ColdAlpha),
+		FMath::Lerp(FMath::Lerp(1.f, 0.9f, ColdAlpha), 0.45f, CaptureFx),
+		FMath::Lerp(1.f, 0.4f, CaptureFx),
+		1.f);
 	PP.bOverride_VignetteIntensity = true;
-	PP.VignetteIntensity = 0.4f + 0.6f * ColdAlpha + 0.4f * HallucinationAlpha;
+	PP.VignetteIntensity = 0.4f + 0.6f * ColdAlpha + 0.4f * HallucinationAlpha + 1.4f * CaptureFx;
 
 	// Галлюцинации: цветные края, зерно, «дыхание» поля зрения
 	PP.bOverride_SceneFringeIntensity = true;
-	PP.SceneFringeIntensity = 5.f * HallucinationAlpha;
+	PP.SceneFringeIntensity = 5.f * FMath::Max(HallucinationAlpha, CaptureFx);
 	PP.bOverride_FilmGrainIntensity = true;
-	PP.FilmGrainIntensity = 0.15f + 0.85f * HallucinationAlpha;
+	PP.FilmGrainIntensity = 0.15f + 0.85f * FMath::Max(HallucinationAlpha, CaptureFx);
 
 	const float Breathing = FMath::Sin(Time * 1.3f) * 6.f * HallucinationAlpha * HallucinationAlpha;
 	Camera->SetFieldOfView(80.f + Breathing);

@@ -26,6 +26,12 @@ void AInstancedProps::Rebuild()
 		return;
 	}
 	Instances->SetStaticMesh(Mesh);
+	// По кронам ёлок ходить нельзя — кто на них попадёт, соскользнёт вниз
+	const bool bTree = Mesh && Mesh->GetName().Contains(TEXT("Pine"));
+	Instances->SetWalkableSlopeOverride(bTree
+		? FWalkableSlopeOverride(EWalkableSlopeBehavior::WalkableSlope_Unwalkable, 0.f)
+		: FWalkableSlopeOverride());
+	Instances->CanCharacterStepUpOn = bTree ? ECB_No : ECB_Yes;
 	Instances->ClearInstances();
 	if (Mesh && InstanceTransforms.Num() > 0)
 	{

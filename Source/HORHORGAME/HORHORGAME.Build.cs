@@ -12,7 +12,10 @@ public class HORHORGAME : ModuleRules
 			"CoreUObject",
 			"Engine",
 			"InputCore",
-			"EnhancedInput"
+			"EnhancedInput",
+			"AIModule",
+			"NavigationSystem",
+			"GameplayTasks"
 		});
 	}
 }
