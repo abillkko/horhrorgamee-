@@ -16,6 +16,23 @@
 - Visual Studio 2022 с компонентом «Разработка игр на C++»
 - Git + Git LFS (тяжёлые ассеты хранятся в LFS)
 
+## Карта L_Mountain (генерируется скриптами)
+Ночная горная долина: извилистая дорога, машина с фарами, городок из 10 домов,
+~1800 елей, камни и завалы на обоих концах дороги, горы по краю карты и падающий снег.
+
+Как устроено:
+1. `ArtSource/Textures/download_textures.ps1` скачивает текстуры CC0 с Poly Haven (список в `ArtSource/Textures/CREDITS.md`).
+2. Blender `ArtSource/Blender/process_textures.py` делает из них PS1-текстуры: 128 px, 15-битный цвет, дизеринг.
+3. Blender `ArtSource/Blender/build_assets.py` строит лоуполи-модели (рельеф, дорога, ели, камни, дома, машина) и выгружает FBX и `layout.json` в `ArtSource/Export/`.
+4. `ArtSource/Unreal/build_map.py` (запускается через `run_build_map.ps1`) импортирует всё в UE, создаёт материалы и собирает уровень.
+
+Пересобрать всё одной командой (окно редактора UE должно быть закрыто):
+```
+ArtSource\rebuild_all.ps1            # Blender + C++ + карта + тестовые скриншоты
+ArtSource\rebuild_all.ps1 -SkipBlender -SkipShots
+```
+Тестовые скриншоты: `ArtSource\Unreal\autoshot.ps1 -Shots start:0,town:0:10500/-2880/1200/-25`, результат в `Saved/AutoShots/`.
+
 ## План прототипа
 1. Проект UE5 на C++, сетевой режим на 2–4 игрока (listen server)
 2. PS1-пост-процесс (пикселизация, ограничение цветов, туман)

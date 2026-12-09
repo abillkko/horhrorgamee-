@@ -28,6 +28,12 @@ Plugins/**/Intermediate/
 *.dll
 *.lib
 
+# Превью-рендеры Blender
+ArtSource/Preview/
+
+# Исходники текстур 1k (скачиваются download_textures.ps1)
+ArtSource/Textures/Source/
+
 # Система
 Thumbs.db
 .DS_Store
