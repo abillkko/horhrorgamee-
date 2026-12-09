@@ -1,0 +1,33 @@
+# Unreal Engine — генерируемые папки
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+Build/
+.vs/
+.vscode/
+.idea/
+
+# Плагины: их собственные билды
+Plugins/**/Binaries/
+Plugins/**/Intermediate/
+
+# Файлы IDE и решения (пересоздаются из .uproject)
+*.sln
+*.suo
+*.sdf
+*.opensdf
+*.VC.db
+*.VC.opendb
+*.xcworkspace
+
+# Скомпилированное
+*.pdb
+*.obj
+*.exe
+*.dll
+*.lib
+
+# Система
+Thumbs.db
+.DS_Store
