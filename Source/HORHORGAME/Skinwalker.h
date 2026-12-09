@@ -5,6 +5,8 @@
 #include "Skinwalker.generated.h"
 
 class AHorrorCharacter;
+class AHorrorPlayerState;
+class USoundAttenuation;
 class UMaterialInstanceDynamic;
 class USpotLightComponent;
 class UStaticMesh;
@@ -28,6 +30,7 @@ enum class ESkinwalkerState : uint8
  *  4. в облике выжидает момент, когда кто-то останется один, и снова нападает.
  * Проверка (E) рядом с переодетым: при свидетелях он разоблачён и убегает,
  * один на один — хватает проверяющего.
+ * Ещё он повторяет записанные фразы игроков: из леса — голосами живых, в облике — голосом забранного.
  */
 UCLASS()
 class HORHORGAME_API ASkinwalker : public ACharacter
@@ -95,6 +98,14 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Skinwalker")
 	float DisguiseHuntDelay = 25.f;
 
+	/** Пауза между повторами чужих фраз, с. */
+	UPROPERTY(EditAnywhere, Category = "Skinwalker")
+	FVector2D MimicInterval = FVector2D(20.f, 40.f);
+
+	/** Дальше этого фразу скинволкера не слышно, см. */
+	UPROPERTY(EditAnywhere, Category = "Skinwalker")
+	float MimicRange = 3500.f;
+
 protected:
 	UPROPERTY(VisibleAnywhere, Category = "Skinwalker")
 	TObjectPtr<UStaticMeshComponent> MonsterBody;
@@ -124,6 +135,12 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> DisguiseMaterial;
 
+	UPROPERTY(Transient)
+	TObjectPtr<USoundAttenuation> MimicAttenuation;
+
+	/** Чей голос у него сейчас (забранный игрок). */
+	TWeakObjectPtr<AHorrorPlayerState> MimicSource;
+
 	UFUNCTION()
 	void OnRep_Appearance();
 	void ApplyAppearance();
@@ -139,6 +156,11 @@ private:
 	void MoveToPoint(const FVector& Goal, float AcceptRadius);
 	void MoveToTarget(AActor* Goal, float AcceptRadius);
 	void ScareWatchers(const TArray<AHorrorCharacter*>& Players, float DeltaSeconds);
+	void TryMimic(const TArray<AHorrorCharacter*>& Players, float Now);
+
+	/** Всем: проиграть фразу игрока Who из тела скинволкера. */
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastMimic(AHorrorPlayerState* Who, int32 ClipId);
 
 	TArray<AHorrorCharacter*> GetPrey() const;
 	float GetIsolation(const AHorrorCharacter* Player, const TArray<AHorrorCharacter*>& Players) const;
@@ -154,6 +176,7 @@ private:
 	float StateTime = 0.f;
 	float ThinkTimer = 0.f;
 	float NextHuntTime = 0.f;
+	float NextMimicTime = 0.f;
 	float LastProgressTime = 0.f;
 	float DirectMoveUntil = -10.f;
 	float TwitchTimer = 6.f;

@@ -14,6 +14,7 @@ class ASkinwalker;
  *
  * Для проверок: -SkinwalkerTest (появится прямо перед игроком и сразу нападёт),
  * -SkinwalkerTest=disguise (появится в облике игрока с синей курткой).
+ * Игроки начинают в машине; в автотестах (-AutoShot) — рядом с ней, если не задан -StartInCar.
  */
 UCLASS()
 class HORHORGAME_API AHorrorGameMode : public AGameModeBase
@@ -26,6 +27,7 @@ public:
 	virtual void PostLogin(APlayerController* NewPlayer) override;
 	virtual void StartPlay() override;
 	virtual bool PlayerCanRestart_Implementation(APlayerController* Player) override;
+	virtual void RestartPlayer(AController* NewPlayer) override;
 
 	/** Скинволкер дотащил жертву. */
 	void PlayerTaken(AHorrorCharacter* Victim);

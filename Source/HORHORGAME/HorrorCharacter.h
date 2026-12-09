@@ -5,6 +5,7 @@
 #include "InputActionValue.h"
 #include "HorrorCharacter.generated.h"
 
+class AHorrorCar;
 class ASkinwalker;
 class UCameraComponent;
 class UInputAction;
@@ -65,6 +66,17 @@ public:
 	/** Сервер: встать (сам или товарищ поднял). */
 	void Recover();
 
+	/** Сервер: сесть в машину на место Seat / выйти в точке Spot. */
+	void SitInCar(AHorrorCar* InCar, int32 Seat);
+	void LeaveCar(const FVector& Spot);
+
+	AHorrorCar* GetCar() const { return Car; }
+	bool IsInCar() const { return Car != nullptr; }
+	bool IsDriving() const { return Car != nullptr && CarSeat == 0; }
+
+	/** Водитель-клиент сообщает серверу, где машина. */
+	void SendCarMove(AHorrorCar* InCar, const FVector& Location, const FRotator& Rotation, float Speed);
+
 	/** Подсказка для HUD (только у своего игрока). */
 	FString GetInteractHint() const;
 
@@ -102,6 +114,8 @@ protected:
 private:
 	void BuildInput();
 	void Move(const FInputActionValue& Value);
+	void StopMove(const FInputActionValue& Value);
+	AHorrorCar* FindCarNearby() const;
 	void Look(const FInputActionValue& Value);
 	void DoJump();
 	void StartSprint();
@@ -126,8 +140,14 @@ private:
 	UFUNCTION()
 	void OnRep_SurvivorState();
 
+	UFUNCTION(Server, Unreliable)
+	void ServerCarMove(AHorrorCar* InCar, FVector_NetQuantize10 Location, FRotator Rotation, float Speed);
+
 	UFUNCTION()
 	void OnRep_Flashlight();
+
+	UFUNCTION()
+	void OnRep_Car();
 
 	UPROPERTY(Replicated)
 	bool bSprinting = false;
@@ -138,6 +158,14 @@ private:
 	UPROPERTY(ReplicatedUsing = OnRep_Flashlight)
 	bool bFlashlightOn = true;
 
+	UPROPERTY(ReplicatedUsing = OnRep_Car)
+	TObjectPtr<AHorrorCar> Car;
+
+	UPROPERTY(Replicated)
+	int32 CarSeat = INDEX_NONE;
+
+	float LastCarYaw = 0.f;
+	bool bHadCarYaw = false;
 	int32 AppliedColor = INDEX_NONE;
 	float CaptureFx = 0.f;
 	bool bStartedTalking = false;

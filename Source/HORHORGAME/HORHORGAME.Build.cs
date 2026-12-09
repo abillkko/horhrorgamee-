@@ -15,7 +15,11 @@ public class HORHORGAME : ModuleRules
 			"EnhancedInput",
 			"AIModule",
 			"NavigationSystem",
-			"GameplayTasks"
+			"GameplayTasks",
+			"Slate",
+			"SlateCore",
+			"Sockets",
+			"Voice"
 		});
 	}
 }

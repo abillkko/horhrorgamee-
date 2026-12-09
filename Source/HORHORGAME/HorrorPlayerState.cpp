@@ -1,14 +1,91 @@
 #include "HorrorPlayerState.h"
 
+#include "HorrorGameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Interfaces/VoiceCapture.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Net/UnrealNetwork.h"
+#include "Sound/SoundWaveProcedural.h"
+#include "TimerManager.h"
+#include "VoiceModule.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogVoiceMimic, Log, All);
+
+namespace
+{
+	constexpr int32 MicSampleRate = 16000;          // пишем 16 кГц, храним 8 кГц
+	constexpr int32 FrameSamples = MicSampleRate / 50; // кадр 20 мс
+	constexpr int32 ChunkBytes = 4096;
+	constexpr int32 MaxClips = 8;
+	constexpr float MinSpeechSeconds = 0.5f;
+	constexpr float MaxClipSeconds = 3.5f;
+	constexpr float PauseToEndPhrase = 0.4f;
+	constexpr float ClipCooldown = 6.f;
+
+	uint8 LinearToMuLaw(int16 Sample)
+	{
+		constexpr int32 Bias = 0x84;
+		constexpr int32 Clip = 32635;
+		int32 S = Sample;
+		const int32 Sign = (S >> 8) & 0x80;
+		if (Sign)
+		{
+			S = -S;
+		}
+		S = FMath::Min(S, Clip) + Bias;
+		int32 Exponent = 7;
+		for (int32 Mask = 0x4000; (S & Mask) == 0 && Exponent > 0; Mask >>= 1)
+		{
+			--Exponent;
+		}
+		const int32 Mantissa = (S >> (Exponent + 3)) & 0x0F;
+		return static_cast<uint8>(~(Sign | (Exponent << 4) | Mantissa));
+	}
+
+	int16 MuLawToLinear(uint8 Value)
+	{
+		const int32 U = ~Value & 0xFF;
+		const int32 Exponent = (U >> 4) & 0x07;
+		const int32 Mantissa = U & 0x0F;
+		const int32 S = (((Mantissa << 3) + 0x84) << Exponent) - 0x84;
+		return static_cast<int16>((U & 0x80) ? -S : S);
+	}
+}
+
+float FVoiceClip::GetDuration() const
+{
+	return Data.Num() / static_cast<float>(AHorrorPlayerState::VoiceSampleRate);
+}
+
+AHorrorPlayerState::AHorrorPlayerState()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickInterval = 0.05f;
+}
 
 void AHorrorPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AHorrorPlayerState, ColorIndex);
 	DOREPLIFETIME(AHorrorPlayerState, bTaken);
+}
+
+void AHorrorPlayerState::BeginPlay()
+{
+	Super::BeginPlay();
+}
+
+void AHorrorPlayerState::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (Capture.IsValid())
+	{
+		Capture->Stop();
+		Capture->Shutdown();
+		Capture.Reset();
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void AHorrorPlayerState::SetTaken()
@@ -48,4 +125,292 @@ FLinearColor AHorrorPlayerState::GetParkaColor(int32 Index)
 		FLinearColor(0.15f, 0.55f, 0.22f), // зелёная
 	};
 	return Colors[((Index % 4) + 4) % 4];
+}
+
+// ---------------------------------------------------------------- запись фраз
+
+bool AHorrorPlayerState::IsLocalPlayerState() const
+{
+	const APlayerController* PC = Cast<APlayerController>(GetOwner());
+	return PC && PC->IsLocalController();
+}
+
+void AHorrorPlayerState::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (bCaptureTried || !IsLocalPlayerState())
+	{
+		ReadMicrophone(DeltaSeconds);
+		return;
+	}
+	bCaptureTried = true;
+	if (UHorrorGameInstance::IsMenuWorld(GetWorld()))
+	{
+		return; // в главном меню не пишем
+	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("FakeVoice")))
+	{
+		// Тест без микрофона: две «фразы»-заглушки
+		GetWorldTimerManager().SetTimer(FakeVoiceTimer, this, &AHorrorPlayerState::SendFakeClip, 2.5f, true, 3.f);
+	}
+	StartCapture();
+}
+
+void AHorrorPlayerState::StartCapture()
+{
+	if (!FVoiceModule::Get().IsVoiceEnabled())
+	{
+		UE_LOG(LogVoiceMimic, Display, TEXT("Voice is disabled, no phrase recording"));
+		return;
+	}
+	Capture = FVoiceModule::Get().CreateVoiceCapture(FString(), MicSampleRate, 1);
+	if (!Capture.IsValid() || !Capture->Start())
+	{
+		UE_LOG(LogVoiceMimic, Display, TEXT("No microphone, phrase recording is off"));
+		Capture.Reset();
+		return;
+	}
+	UE_LOG(LogVoiceMimic, Display, TEXT("Recording phrases for the skinwalker"));
+}
+
+void AHorrorPlayerState::ReadMicrophone(float DeltaSeconds)
+{
+	if (!Capture.IsValid())
+	{
+		return;
+	}
+	uint32 Available = 0;
+	const EVoiceCaptureState::Type CaptureState = Capture->GetCaptureState(Available);
+	if (CaptureState != EVoiceCaptureState::Ok || Available < 2)
+	{
+		// Тишина (микрофон может вообще не присылать данные) — фраза закончилась
+		if (Segment.Num() > 0)
+		{
+			SilenceTime += DeltaSeconds;
+			if (SilenceTime > PauseToEndPhrase)
+			{
+				FinishSegment();
+			}
+		}
+		return;
+	}
+	TArray<uint8> Buffer;
+	Buffer.SetNumUninitialized(Available);
+	uint32 Read = 0;
+	Capture->GetVoiceData(Buffer.GetData(), Available, Read);
+	if (bTaken)
+	{
+		return; // забранный больше не «кормит» скинволкера
+	}
+	Carry.Append(reinterpret_cast<const int16*>(Buffer.GetData()), Read / 2);
+	int32 Pos = 0;
+	while (Carry.Num() - Pos >= FrameSamples)
+	{
+		ProcessFrame(Carry.GetData() + Pos, FrameSamples);
+		Pos += FrameSamples;
+	}
+	Carry.RemoveAt(0, Pos);
+}
+
+void AHorrorPlayerState::ProcessFrame(const int16* Samples, int32 Num)
+{
+	double Sum = 0.0;
+	for (int32 i = 0; i < Num; ++i)
+	{
+		Sum += static_cast<double>(Samples[i]) * Samples[i];
+	}
+	const float Rms = FMath::Sqrt(static_cast<float>(Sum / Num));
+	const bool bSpeech = Rms > FMath::Max(500.f, NoiseFloor * 3.f);
+	if (!bSpeech)
+	{
+		NoiseFloor = FMath::Lerp(NoiseFloor, Rms, 0.05f);
+	}
+	if (!bSpeech && Segment.Num() == 0)
+	{
+		return;
+	}
+	// 16 → 8 кГц: среднее пар отсчётов
+	for (int32 i = 0; i + 1 < Num; i += 2)
+	{
+		Segment.Add(static_cast<int16>((static_cast<int32>(Samples[i]) + Samples[i + 1]) / 2));
+	}
+	if (bSpeech)
+	{
+		SilenceTime = 0.f;
+		++SpeechFrames;
+	}
+	else
+	{
+		SilenceTime += Num / static_cast<float>(MicSampleRate);
+	}
+	if (SilenceTime > PauseToEndPhrase || Segment.Num() >= VoiceSampleRate * MaxClipSeconds)
+	{
+		FinishSegment();
+	}
+}
+
+void AHorrorPlayerState::FinishSegment()
+{
+	const float Now = GetWorld()->GetTimeSeconds();
+	const bool bLongEnough = SpeechFrames * 0.02f >= MinSpeechSeconds;
+	if (bLongEnough && Now >= NextClipTime)
+	{
+		// Хвост тишины не нужен
+		const int32 Trim = FMath::Min(Segment.Num(), FMath::RoundToInt(SilenceTime * VoiceSampleRate));
+		Segment.SetNum(Segment.Num() - Trim);
+		NextClipTime = Now + ClipCooldown;
+		SubmitClip(Segment);
+	}
+	Segment.Reset();
+	SpeechFrames = 0;
+	SilenceTime = 0.f;
+}
+
+void AHorrorPlayerState::SendFakeClip()
+{
+	if (++FakeClipsSent > 2)
+	{
+		GetWorldTimerManager().ClearTimer(FakeVoiceTimer);
+		return;
+	}
+	// Похожий на голос гул: основной тон с гармониками, «слоги» по 4 в секунду
+	const int32 Num = FMath::RoundToInt(VoiceSampleRate * 1.3f);
+	TArray<int16> Samples;
+	Samples.SetNumUninitialized(Num);
+	double Phase = 0.0;
+	for (int32 i = 0; i < Num; ++i)
+	{
+		const float T = i / static_cast<float>(VoiceSampleRate);
+		const float F0 = 120.f + 25.f * FakeClipsSent + 18.f * FMath::Sin(2.f * PI * 1.5f * T);
+		Phase += 2.0 * PI * F0 / VoiceSampleRate;
+		float V = 0.f;
+		for (int32 H = 1; H <= 14; ++H)
+		{
+			const float Hz = H * F0;
+			const float Gain = FMath::Exp(-FMath::Square((Hz - 700.f) / 250.f))
+				+ 0.6f * FMath::Exp(-FMath::Square((Hz - 1200.f) / 300.f)) + 0.12f;
+			V += Gain * FMath::Sin(static_cast<float>(H * Phase));
+		}
+		const float Envelope = FMath::Pow(FMath::Abs(FMath::Sin(PI * T * 4.f)), 0.6f)
+			* FMath::Min(1.f, FMath::Min(T, 1.3f - T) * 10.f);
+		Samples[i] = static_cast<int16>(FMath::Clamp(V * Envelope * 4500.f, -32000.f, 32000.f));
+	}
+	SubmitClip(Samples);
+}
+
+void AHorrorPlayerState::SubmitClip(const TArray<int16>& Samples)
+{
+	if (Samples.Num() == 0)
+	{
+		return;
+	}
+	TArray<uint8> Data;
+	Data.SetNumUninitialized(Samples.Num());
+	for (int32 i = 0; i < Samples.Num(); ++i)
+	{
+		Data[i] = LinearToMuLaw(Samples[i]);
+	}
+	const int32 Id = NextClipId++;
+	const int32 Count = FMath::DivideAndRoundUp(Data.Num(), ChunkBytes);
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		const int32 Start = Index * ChunkBytes;
+		TArray<uint8> Chunk(Data.GetData() + Start, FMath::Min(ChunkBytes, Data.Num() - Start));
+		if (HasAuthority())
+		{
+			MulticastVoiceChunk(Id, Index, Count, Chunk); // хост: сразу всем
+		}
+		else
+		{
+			ServerVoiceChunk(Id, Index, Count, Chunk);
+		}
+	}
+	StoreClip(Id, MoveTemp(Data));
+}
+
+void AHorrorPlayerState::ServerVoiceChunk_Implementation(int32 ClipId, int32 Index, int32 Count, const TArray<uint8>& Data)
+{
+	if (Count <= 0 || Count > 16 || Index < 0 || Index >= Count || Data.Num() == 0 || Data.Num() > ChunkBytes)
+	{
+		return;
+	}
+	MulticastVoiceChunk(ClipId, Index, Count, Data); // раздать всем, сервер соберёт себе там же
+}
+
+void AHorrorPlayerState::MulticastVoiceChunk_Implementation(int32 ClipId, int32 Index, int32 Count, const TArray<uint8>& Data)
+{
+	if (IsLocalPlayerState() && FindClip(ClipId))
+	{
+		return; // своя фраза уже есть
+	}
+	ReceiveChunk(ClipId, Index, Count, Data);
+}
+
+void AHorrorPlayerState::ReceiveChunk(int32 ClipId, int32 Index, int32 Count, const TArray<uint8>& Data)
+{
+	if (FindClip(ClipId) || Count <= 0 || Count > 16 || Index < 0 || Index >= Count)
+	{
+		return;
+	}
+	TArray<TArray<uint8>>& Parts = Pending.FindOrAdd(ClipId);
+	Parts.SetNum(Count);
+	Parts[Index] = Data;
+	for (const TArray<uint8>& Part : Parts)
+	{
+		if (Part.Num() == 0)
+		{
+			return; // ещё не всё пришло
+		}
+	}
+	TArray<uint8> Full;
+	for (const TArray<uint8>& Part : Parts)
+	{
+		Full.Append(Part);
+	}
+	Pending.Remove(ClipId);
+	StoreClip(ClipId, MoveTemp(Full));
+}
+
+void AHorrorPlayerState::StoreClip(int32 Id, TArray<uint8>&& Data)
+{
+	if (FindClip(Id))
+	{
+		return;
+	}
+	FVoiceClip& Clip = Clips.AddDefaulted_GetRef();
+	Clip.Id = Id;
+	Clip.Data = MoveTemp(Data);
+	UE_LOG(LogVoiceMimic, Display, TEXT("Voice clip %d of %s stored (%.1fs)"), Id, *GetPlayerName(), Clip.GetDuration());
+	if (Clips.Num() > MaxClips)
+	{
+		Clips.RemoveAt(0);
+	}
+}
+
+const FVoiceClip* AHorrorPlayerState::FindClip(int32 Id) const
+{
+	return Clips.FindByPredicate([Id](const FVoiceClip& C) { return C.Id == Id; });
+}
+
+int32 AHorrorPlayerState::GetRandomClipId() const
+{
+	return Clips.Num() > 0 ? Clips[FMath::RandRange(0, Clips.Num() - 1)].Id : INDEX_NONE;
+}
+
+USoundWave* AHorrorPlayerState::MakeSound(UObject* Outer, const FVoiceClip& Clip)
+{
+	USoundWaveProcedural* Wave = NewObject<USoundWaveProcedural>(Outer);
+	Wave->SetSampleRate(VoiceSampleRate);
+	Wave->NumChannels = 1;
+	Wave->Duration = Clip.GetDuration();
+	Wave->SoundGroup = SOUNDGROUP_Voice;
+	Wave->bLooping = false;
+	TArray<int16> Pcm;
+	Pcm.SetNumUninitialized(Clip.Data.Num());
+	for (int32 i = 0; i < Clip.Data.Num(); ++i)
+	{
+		Pcm[i] = MuLawToLinear(Clip.Data[i]);
+	}
+	Wave->QueueAudio(reinterpret_cast<const uint8*>(Pcm.GetData()), Pcm.Num() * sizeof(int16));
+	return Wave;
 }

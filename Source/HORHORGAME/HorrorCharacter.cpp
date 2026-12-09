@@ -1,5 +1,6 @@
 #include "HorrorCharacter.h"
 
+#include "HorrorCar.h"
 #include "HorrorPlayerState.h"
 #include "Skinwalker.h"
 #include "SurvivalComponent.h"
@@ -17,6 +18,8 @@
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Net/UnrealNetwork.h"
 #include "Net/VoiceConfig.h"
 #include "Sound/SoundAttenuation.h"
@@ -69,6 +72,8 @@ void AHorrorCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	DOREPLIFETIME(AHorrorCharacter, bSprinting);
 	DOREPLIFETIME(AHorrorCharacter, SurvivorState);
 	DOREPLIFETIME(AHorrorCharacter, bFlashlightOn);
+	DOREPLIFETIME(AHorrorCharacter, Car);
+	DOREPLIFETIME(AHorrorCharacter, CarSeat);
 }
 
 void AHorrorCharacter::BeginPlay()
@@ -167,6 +172,7 @@ void AHorrorCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 
 	UEnhancedInputComponent* Input = CastChecked<UEnhancedInputComponent>(PlayerInputComponent);
 	Input->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AHorrorCharacter::Move);
+	Input->BindAction(MoveAction, ETriggerEvent::Completed, this, &AHorrorCharacter::StopMove);
 	Input->BindAction(LookAction, ETriggerEvent::Triggered, this, &AHorrorCharacter::Look);
 	Input->BindAction(JumpAction, ETriggerEvent::Started, this, &AHorrorCharacter::DoJump);
 	Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
@@ -183,8 +189,25 @@ void AHorrorCharacter::Move(const FInputActionValue& Value)
 		return;
 	}
 	const FVector2D Axis = Value.Get<FVector2D>();
+	if (Car)
+	{
+		// В машине WASD — это газ и руль (только у водителя)
+		if (IsDriving())
+		{
+			Car->SetDriverInput(Axis);
+		}
+		return;
+	}
 	AddMovementInput(GetActorForwardVector(), Axis.Y);
 	AddMovementInput(GetActorRightVector(), Axis.X);
+}
+
+void AHorrorCharacter::StopMove(const FInputActionValue& Value)
+{
+	if (IsDriving())
+	{
+		Car->SetDriverInput(FVector2D::ZeroVector);
+	}
 }
 
 void AHorrorCharacter::Look(const FInputActionValue& Value)
@@ -196,7 +219,7 @@ void AHorrorCharacter::Look(const FInputActionValue& Value)
 
 void AHorrorCharacter::DoJump()
 {
-	if (IsAlive())
+	if (IsAlive() && !Car)
 	{
 		Jump();
 	}
@@ -234,7 +257,8 @@ void AHorrorCharacter::ServerSetFlashlight_Implementation(bool bOn)
 
 void AHorrorCharacter::OnRep_Flashlight()
 {
-	Flashlight->SetVisibility(bFlashlightOn && SurvivorState != ESurvivorState::Dragged);
+	// В машине фонарик только слепил бы отражением от капота — светят фары
+	Flashlight->SetVisibility(bFlashlightOn && SurvivorState != ESurvivorState::Dragged && !Car);
 }
 
 void AHorrorCharacter::Interact()
@@ -246,6 +270,11 @@ void AHorrorCharacter::ServerInteract_Implementation()
 {
 	if (!IsAlive())
 	{
+		return;
+	}
+	if (Car)
+	{
+		Car->Exit(this);
 		return;
 	}
 	// Сначала — скинволкер рядом (отбить товарища, отбиться, проверить «товарища»)
@@ -265,6 +294,24 @@ void AHorrorCharacter::ServerInteract_Implementation()
 			return;
 		}
 	}
+	// Сесть в машину
+	if (AHorrorCar* NearCar = FindCarNearby())
+	{
+		NearCar->Enter(this);
+	}
+}
+
+AHorrorCar* AHorrorCharacter::FindCarNearby() const
+{
+	for (TActorIterator<AHorrorCar> It(GetWorld()); It; ++It)
+	{
+		if (It->HasFreeSeat() && FVector::Dist2D(It->GetActorLocation(), GetActorLocation()) < 380.f
+			&& FMath::Abs(It->GetActorLocation().Z - GetActorLocation().Z) < 250.f)
+		{
+			return *It;
+		}
+	}
+	return nullptr;
 }
 
 FString AHorrorCharacter::GetInteractHint() const
@@ -273,6 +320,11 @@ FString AHorrorCharacter::GetInteractHint() const
 	{
 		return FString();
 	}
+	if (Car)
+	{
+		return IsDriving() ? TEXT("W/S — газ и тормоз, A/D — руль, [E] выйти") : TEXT("[E] Выйти из машины");
+	}
+	bool bCheck = false;
 	for (TActorIterator<ASkinwalker> It(GetWorld()); It; ++It)
 	{
 		const float Dist = GetDistanceTo(*It);
@@ -285,7 +337,7 @@ FString AHorrorCharacter::GetInteractHint() const
 			if (Dist < 350.f) return TEXT("[E] Отбиваться");
 			break;
 		case ESkinwalkerState::Disguised:
-			if (Dist < 350.f) return TEXT("[E] Проверить");
+			bCheck |= Dist < 350.f;
 			break;
 		default:
 			break;
@@ -302,13 +354,67 @@ FString AHorrorCharacter::GetInteractHint() const
 		{
 			return TEXT("[E] Поднять");
 		}
-		if (It->IsAlive() && Dist < 350.f)
-		{
-			// Как и у переодетого скинволкера — по подсказке их не отличить
-			return TEXT("[E] Проверить");
-		}
+		// Как и у переодетого скинволкера — по подсказке их не отличить
+		bCheck |= It->IsAlive() && !It->IsInCar() && Dist < 350.f;
 	}
-	return FString();
+	const bool bCar = FindCarNearby() != nullptr;
+	if (bCheck)
+	{
+		return bCar ? TEXT("[E] Проверить / сесть в машину") : TEXT("[E] Проверить");
+	}
+	return bCar ? TEXT("[E] Сесть в машину") : FString();
+}
+
+// ---------------------------------------------------------------- Машина
+
+void AHorrorCharacter::SitInCar(AHorrorCar* InCar, int32 Seat)
+{
+	if (!HasAuthority() || !InCar)
+	{
+		return;
+	}
+	Car = InCar;
+	CarSeat = Seat;
+	ApplySurvivorState();
+	AttachToActor(InCar, FAttachmentTransformRules::KeepWorldTransform);
+	SetActorRelativeLocation(AHorrorCar::GetSeatOffset(Seat));
+	SetActorRelativeRotation(FRotator::ZeroRotator);
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		PC->ClientSetRotation(FRotator(-5.f, InCar->GetActorRotation().Yaw, 0.f));
+	}
+}
+
+void AHorrorCharacter::LeaveCar(const FVector& Spot)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+	DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+	SetActorRotation(FRotator(0.f, GetActorRotation().Yaw, 0.f));
+	SetActorLocation(Spot, false, nullptr, ETeleportType::TeleportPhysics);
+	Car = nullptr;
+	CarSeat = INDEX_NONE;
+	ApplySurvivorState();
+}
+
+void AHorrorCharacter::SendCarMove(AHorrorCar* InCar, const FVector& Location, const FRotator& Rotation, float Speed)
+{
+	ServerCarMove(InCar, Location, Rotation, Speed);
+}
+
+void AHorrorCharacter::ServerCarMove_Implementation(AHorrorCar* InCar, FVector_NetQuantize10 Location, FRotator Rotation, float Speed)
+{
+	if (InCar && InCar == Car && InCar->GetDriver() == this)
+	{
+		InCar->ApplyDriverMove(Location, Rotation, Speed);
+	}
+}
+
+void AHorrorCharacter::OnRep_Car()
+{
+	ApplySurvivorState();
 }
 
 // ---------------------------------------------------------------- Схватили / отпустили
@@ -361,7 +467,13 @@ void AHorrorCharacter::OnRep_SurvivorState()
 void AHorrorCharacter::ApplySurvivorState()
 {
 	UCharacterMovementComponent* Movement = GetCharacterMovement();
-	if (SurvivorState == ESurvivorState::Alive)
+	// В машине: сам не ходит, корпус не мешает, тело не торчит сквозь крышу
+	bUseControllerRotationYaw = !Car;
+	if (Body)
+	{
+		Body->SetVisibility(!Car);
+	}
+	if (SurvivorState == ESurvivorState::Alive && !Car)
 	{
 		if (Movement->MovementMode == MOVE_None)
 		{
@@ -373,7 +485,7 @@ void AHorrorCharacter::ApplySurvivorState()
 		Movement->StopMovementImmediately();
 		Movement->DisableMovement();
 	}
-	SetActorEnableCollision(SurvivorState != ESurvivorState::Dragged);
+	SetActorEnableCollision(SurvivorState != ESurvivorState::Dragged && !Car);
 	OnRep_Flashlight();
 }
 
@@ -392,6 +504,31 @@ void AHorrorCharacter::Tick(float DeltaSeconds)
 	if (IsLocallyControlled())
 	{
 		UpdateScreenEffects(DeltaSeconds);
+
+		// Тест: -AutoDrive — водитель сам жмёт газ
+		static const bool bAutoDrive = FParse::Param(FCommandLine::Get(), TEXT("AutoDrive"));
+		if (bAutoDrive && IsDriving())
+		{
+			Car->SetDriverInput(FVector2D(0.25f * FMath::Sin(GetWorld()->GetTimeSeconds() * 0.7f), 1.f));
+		}
+
+		// Машина поворачивает — взгляд поворачивается вместе с ней
+		if (Car && Controller)
+		{
+			const float CarYaw = Car->GetActorRotation().Yaw;
+			if (bHadCarYaw)
+			{
+				FRotator Rot = Controller->GetControlRotation();
+				Rot.Yaw += FRotator::NormalizeAxis(CarYaw - LastCarYaw);
+				Controller->SetControlRotation(Rot);
+			}
+			LastCarYaw = CarYaw;
+			bHadCarYaw = true;
+		}
+		else
+		{
+			bHadCarYaw = false;
+		}
 	}
 }
 

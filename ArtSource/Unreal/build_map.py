@@ -362,21 +362,21 @@ def build_level(meshes, layout, placer):
         a.rebuild()
         log("%s: %d" % (name, len(transforms)))
 
+    car_cls = unreal.load_class(None, "/Script/HORHORGAME.HorrorCar")
     for item in layout["actors"]:
-        a = eas.spawn_actor_from_object(meshes[item["mesh"]], placer.loc(item["x"], item["y"], item["z"]),
-                                        placer.rot(item["yaw"]))
+        loc = placer.loc(item["x"], item["y"], item["z"])
+        if item["mesh"] == "SM_Car":
+            # Машина, которую можно водить (фары — у неё самой)
+            a = spawn(eas, car_cls, loc, placer.rot(item["yaw"]))
+            a.set_actor_label("Car")
+            continue
+        a = eas.spawn_actor_from_object(meshes[item["mesh"]], loc, placer.rot(item["yaw"]))
         a.set_actor_label(item["mesh"].replace("SM_", ""))
 
     for item in layout["lights"]:
         loc = placer.loc(item["x"], item["y"], item["z"])
         if item["type"] == "spot":
-            a = spawn(eas, unreal.SpotLight, loc, placer.rot(item["yaw"], item["pitch"]))
-            comp = a.get_component_by_class(unreal.SpotLightComponent)
-            comp.set_editor_property("intensity_units", unreal.LightUnits.CANDELAS)
-            setup_light(comp, item["intensity"], item["color"], item["radius"])
-            comp.set_inner_cone_angle(14.0)
-            comp.set_outer_cone_angle(32.0)
-            a.set_actor_label("CarHeadlight")
+            continue  # фары машины — компоненты HorrorCar
         else:
             a = spawn(eas, unreal.PointLight, loc)
             comp = a.get_component_by_class(unreal.PointLightComponent)

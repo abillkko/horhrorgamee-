@@ -1,0 +1,152 @@
+#include "HorrorPlayerController.h"
+
+#include "HorrorGameInstance.h"
+#include "HorrorMenu.h"
+#include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetSystemLibrary.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Widgets/SWeakWidget.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogHorrorMenu, Log, All);
+
+namespace
+{
+	const TCHAR* MenuSection = TEXT("HorrorMenu");
+}
+
+void AHorrorPlayerController::BeginPlay()
+{
+	Super::BeginPlay();
+	if (IsLocalController() && UHorrorGameInstance::IsMenuWorld(GetWorld()))
+	{
+		FString Error;
+		if (UHorrorGameInstance* GI = GetGameInstance<UHorrorGameInstance>())
+		{
+			Error = GI->ConsumeNetworkError();
+		}
+		ShowMenu(true, Error);
+	}
+}
+
+void AHorrorPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	HideMenu();
+	Super::EndPlay(EndPlayReason);
+}
+
+void AHorrorPlayerController::SetupInputComponent()
+{
+	Super::SetupInputComponent();
+	InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &AHorrorPlayerController::TogglePauseMenu);
+}
+
+void AHorrorPlayerController::PlayerTick(float DeltaTime)
+{
+	Super::PlayerTick(DeltaTime);
+	// За главным меню камера медленно оглядывается по сторонам
+	if (bMainMenuOpen)
+	{
+		FRotator Rot = GetControlRotation();
+		Rot.Yaw += DeltaTime * 3.f;
+		Rot.Pitch = -4.f;
+		SetControlRotation(Rot);
+	}
+}
+
+void AHorrorPlayerController::TogglePauseMenu()
+{
+	if (IsMenuOpen())
+	{
+		if (!bMainMenuOpen)
+		{
+			HideMenu();
+		}
+	}
+	else
+	{
+		ShowMenu(false);
+	}
+}
+
+void AHorrorPlayerController::ShowMenu(bool bMainMenu, const FString& Message)
+{
+	if (!IsLocalController() || !GEngine || !GEngine->GameViewport)
+	{
+		return;
+	}
+	HideMenu();
+	TSharedRef<SHorrorMenu> Menu = SNew(SHorrorMenu)
+		.bMainMenu(bMainMenu)
+		.Owner(this)
+		.Message(Message);
+	MenuWidget = Menu;
+	bMainMenuOpen = bMainMenu;
+	GEngine->GameViewport->AddViewportWidgetContent(Menu, 100);
+
+	FInputModeUIOnly Mode;
+	Mode.SetWidgetToFocus(Menu);
+	Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	SetInputMode(Mode);
+	SetShowMouseCursor(true);
+	UE_LOG(LogHorrorMenu, Display, TEXT("Menu shown (main=%d)"), bMainMenu ? 1 : 0);
+}
+
+void AHorrorPlayerController::HideMenu()
+{
+	if (!MenuWidget.IsValid())
+	{
+		return;
+	}
+	if (GEngine && GEngine->GameViewport)
+	{
+		GEngine->GameViewport->RemoveViewportWidgetContent(MenuWidget.ToSharedRef());
+	}
+	MenuWidget.Reset();
+	bMainMenuOpen = false;
+	if (IsLocalController())
+	{
+		SetInputMode(FInputModeGameOnly());
+		SetShowMouseCursor(false);
+	}
+}
+
+FString AHorrorPlayerController::LoadLastIp()
+{
+	FString Ip = TEXT("127.0.0.1");
+	GConfig->GetString(MenuSection, TEXT("LastIp"), Ip, GGameUserSettingsIni);
+	return Ip;
+}
+
+void AHorrorPlayerController::HostGame()
+{
+	UE_LOG(LogHorrorMenu, Display, TEXT("Hosting a game"));
+	HideMenu();
+	UGameplayStatics::OpenLevel(this, FName(UHorrorGameInstance::MapPath()), true, TEXT("listen"));
+}
+
+void AHorrorPlayerController::JoinGame(const FString& Address)
+{
+	const FString Ip = Address.TrimStartAndEnd();
+	if (Ip.IsEmpty())
+	{
+		return;
+	}
+	GConfig->SetString(MenuSection, TEXT("LastIp"), *Ip, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+	UE_LOG(LogHorrorMenu, Display, TEXT("Joining %s"), *Ip);
+	HideMenu();
+	ClientTravel(Ip, TRAVEL_Absolute);
+}
+
+void AHorrorPlayerController::LeaveToMenu()
+{
+	HideMenu();
+	UGameplayStatics::OpenLevel(this, FName(UHorrorGameInstance::MapPath()), true);
+}
+
+void AHorrorPlayerController::QuitGame()
+{
+	UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+}

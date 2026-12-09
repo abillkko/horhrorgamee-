@@ -1,5 +1,6 @@
 #include "SurvivalComponent.h"
 
+#include "HorrorCharacter.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
@@ -36,7 +37,10 @@ void USurvivalComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	}
 	else
 	{
-		AddCold(ColdGainPerSecond * DeltaTime);
+		// В машине ветра нет — мёрзнешь заметно медленнее
+		const AHorrorCharacter* Character = Cast<AHorrorCharacter>(GetOwner());
+		const float Shelter = Character && Character->IsInCar() ? 0.4f : 1.f;
+		AddCold(ColdGainPerSecond * Shelter * DeltaTime);
 	}
 
 	// Рассудок: в одиночку и на морозе он тает быстрее

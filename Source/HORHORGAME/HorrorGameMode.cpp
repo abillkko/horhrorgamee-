@@ -1,6 +1,9 @@
 #include "HorrorGameMode.h"
 
+#include "HorrorCar.h"
 #include "HorrorCharacter.h"
+#include "HorrorGameInstance.h"
+#include "HorrorPlayerController.h"
 #include "HorrorHUD.h"
 #include "HorrorPlayerState.h"
 #include "InstancedProps.h"
@@ -22,6 +25,7 @@ AHorrorGameMode::AHorrorGameMode()
 	DefaultPawnClass = AHorrorCharacter::StaticClass();
 	HUDClass = AHorrorHUD::StaticClass();
 	PlayerStateClass = AHorrorPlayerState::StaticClass();
+	PlayerControllerClass = AHorrorPlayerController::StaticClass();
 }
 
 void AHorrorGameMode::PostLogin(APlayerController* NewPlayer)
@@ -53,6 +57,10 @@ void AHorrorGameMode::PostLogin(APlayerController* NewPlayer)
 void AHorrorGameMode::StartPlay()
 {
 	Super::StartPlay();
+	if (UHorrorGameInstance::IsMenuWorld(GetWorld()))
+	{
+		return; // карта — только фон для главного меню
+	}
 	const bool bTest = FString(FCommandLine::Get()).Contains(TEXT("-SkinwalkerTest"));
 	const float Delay = bTest ? 3.f : SkinwalkerSpawnDelay;
 	GetWorldTimerManager().SetTimer(SpawnTimer, this, &AHorrorGameMode::SpawnSkinwalker, Delay);
@@ -66,6 +74,32 @@ bool AHorrorGameMode::PlayerCanRestart_Implementation(APlayerController* Player)
 		return false; // забранные не возрождаются
 	}
 	return Super::PlayerCanRestart_Implementation(Player);
+}
+
+void AHorrorGameMode::RestartPlayer(AController* NewPlayer)
+{
+	Super::RestartPlayer(NewPlayer);
+	// Начинаем в машине на дороге (в автотестах — снаружи, если не просили иначе)
+	const TCHAR* Cmd = FCommandLine::Get();
+	if (FParse::Param(Cmd, TEXT("AutoShot")) && !FParse::Param(Cmd, TEXT("StartInCar")))
+	{
+		return;
+	}
+	AHorrorCharacter* Character = NewPlayer ? Cast<AHorrorCharacter>(NewPlayer->GetPawn()) : nullptr;
+	if (FParse::Param(Cmd, TEXT("CarTestClientDrives")) && Character && Character->IsLocallyControlled())
+	{
+		return; // тест: хост снаружи, за руль садится подключившийся
+	}
+	if (Character && !Character->IsInCar())
+	{
+		for (TActorIterator<AHorrorCar> It(GetWorld()); It; ++It)
+		{
+			if (It->Enter(Character, true) != INDEX_NONE)
+			{
+				break;
+			}
+		}
+	}
 }
 
 bool AHorrorGameMode::FindGround(const FVector& Near, FVector& OutLocation) const

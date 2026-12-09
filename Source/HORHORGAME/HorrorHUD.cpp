@@ -1,6 +1,8 @@
 #include "HorrorHUD.h"
 
+#include "HorrorCar.h"
 #include "HorrorCharacter.h"
+#include "HorrorGameInstance.h"
 #include "HorrorPlayerState.h"
 #include "Skinwalker.h"
 #include "SurvivalComponent.h"
@@ -91,19 +93,29 @@ void AHorrorHUD::SetupAutoShot()
 		}, 8.f, false);
 	}
 	// -AutoShotFaceSkinwalker — перед снимком повернуться к скинволкеру
+	// -AutoShotFaceCar — к машине
 	const bool bFace = FParse::Param(Cmd, TEXT("AutoShotFaceSkinwalker"));
-	GetWorldTimerManager().SetTimer(ShotHandle, [bFace]()
+	const bool bFaceCar = FParse::Param(Cmd, TEXT("AutoShotFaceCar"));
+	GetWorldTimerManager().SetTimer(ShotHandle, [bFace, bFaceCar]()
 	{
+		APlayerController* PC = AutoShotPC();
+		if (!PC || !PC->GetPawn())
+		{
+			return;
+		}
+		const FVector From = PC->GetPawn()->GetPawnViewLocation();
 		if (bFace)
 		{
-			APlayerController* PC = AutoShotPC();
-			if (PC && PC->GetPawn())
+			if (TActorIterator<ASkinwalker> It(PC->GetWorld()); It)
 			{
-				if (TActorIterator<ASkinwalker> It(PC->GetWorld()); It)
-				{
-					const FVector From = PC->GetPawn()->GetPawnViewLocation();
-					PC->SetControlRotation((It->GetActorLocation() - From).Rotation());
-				}
+				PC->SetControlRotation((It->GetActorLocation() - From).Rotation());
+			}
+		}
+		if (bFaceCar)
+		{
+			if (TActorIterator<AHorrorCar> It(PC->GetWorld()); It)
+			{
+				PC->SetControlRotation((It->GetActorLocation() + FVector(0.f, 0.f, 80.f) - From).Rotation());
 			}
 		}
 	}, FMath::Max(ShotTime - 0.4f, 0.1f), false);
@@ -160,7 +172,7 @@ void AHorrorHUD::DrawCentered(const FString& Text, float Y, const FLinearColor& 
 void AHorrorHUD::DrawHUD()
 {
 	Super::DrawHUD();
-	if (!Canvas)
+	if (!Canvas || UHorrorGameInstance::IsMenuWorld(GetWorld()))
 	{
 		return;
 	}
@@ -226,7 +238,7 @@ void AHorrorHUD::DrawHUD()
 	// Подсказка по управлению в первые секунды
 	if (GetWorld()->GetTimeSeconds() < 25.f)
 	{
-		DrawText(TEXT("WASD — идти, Shift — бег, F — фонарик, E — действие"), FLinearColor(1.f, 1.f, 1.f, 0.8f),
+		DrawText(TEXT("WASD — идти, Shift — бег, F — фонарик, E — действие, Esc — меню"), FLinearColor(1.f, 1.f, 1.f, 0.8f),
 			30.f, 30.f, GEngine ? GEngine->GetSmallFont() : nullptr);
 	}
 }

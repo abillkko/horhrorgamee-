@@ -12,6 +12,13 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameStateBase.h"
+#include "Kismet/GameplayStatics.h"
+#include "Components/AudioComponent.h"
+#include "Misc/CommandLine.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundWave.h"
+#include "TimerManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "NavigationSystem.h"
@@ -87,6 +94,8 @@ void ASkinwalker::BeginPlay()
 	if (HasAuthority())
 	{
 		NextHuntTime = GetWorld()->GetTimeSeconds() + HuntStartDelay;
+		const bool bTest = FString(FCommandLine::Get()).Contains(TEXT("-SkinwalkerTest"));
+		NextMimicTime = GetWorld()->GetTimeSeconds() + (bTest ? 6.f : 30.f);
 		UE_LOG(LogSkinwalker, Display, TEXT("Skinwalker spawned at %s, hunt in %.0fs"),
 			*GetActorLocation().ToCompactString(), HuntStartDelay);
 	}
@@ -240,7 +249,7 @@ void ASkinwalker::Think()
 	{
 		AHorrorCharacter* T = PickTarget(Prey);
 		Target = T;
-		if (Now >= NextHuntTime && GetIsolation(T, Prey) > IsolationDistance)
+		if (Now >= NextHuntTime && !T->IsInCar() && GetIsolation(T, Prey) > IsolationDistance)
 		{
 			SetState(ESkinwalkerState::Hunting);
 			break;
@@ -269,6 +278,11 @@ void ASkinwalker::Think()
 			Target = T;
 		}
 		Movement->MaxWalkSpeed = HuntSpeed;
+		if (T->IsInCar())
+		{
+			SetState(ESkinwalkerState::Stalking); // заперлись в машине — ждёт дальше
+			break;
+		}
 		if ((StateTime > 2.f && GetIsolation(T, Prey) < RegroupDistance) || StateTime > 45.f)
 		{
 			Retreat(); // жертва вернулась к своим или убежала
@@ -320,7 +334,7 @@ void ASkinwalker::Think()
 	case ESkinwalkerState::Disguised:
 	{
 		AHorrorCharacter* T = PickTarget(Prey);
-		if (Now >= NextHuntTime && GetIsolation(T, Prey) > IsolationDistance)
+		if (Now >= NextHuntTime && !T->IsInCar() && GetIsolation(T, Prey) > IsolationDistance)
 		{
 			// Кто-то остался один — подходит «как свой» и хватает вблизи
 			Target = T;
@@ -362,6 +376,10 @@ void ASkinwalker::Think()
 	}
 
 	ScareWatchers(Prey, 0.25f);
+	if (Now >= NextMimicTime)
+	{
+		TryMimic(Prey, Now);
+	}
 }
 
 void ASkinwalker::SetState(ESkinwalkerState NewState)
@@ -380,6 +398,7 @@ void ASkinwalker::Retreat()
 {
 	DropVictim();
 	DisguiseColor = INDEX_NONE; // раскрыт — облик потерян
+	MimicSource = nullptr;
 	Target = nullptr;
 	NextHuntTime = GetWorld()->GetTimeSeconds() + HuntCooldown;
 	SetState(ESkinwalkerState::Fleeing);
@@ -387,7 +406,7 @@ void ASkinwalker::Retreat()
 
 void ASkinwalker::Grab(AHorrorCharacter* Player)
 {
-	if (!Player || Player->GetSurvivorState() == ESurvivorState::Dragged)
+	if (!Player || Player->GetSurvivorState() == ESurvivorState::Dragged || Player->IsInCar())
 	{
 		return;
 	}
@@ -430,6 +449,8 @@ void ASkinwalker::FinishDrag()
 		return;
 	}
 	const int32 Color = Taken->GetColorIndex();
+	MimicSource = Taken->GetPlayerState<AHorrorPlayerState>();
+	NextMimicTime = GetWorld()->GetTimeSeconds() + FMath::FRandRange(8.f, 14.f);
 	UE_LOG(LogSkinwalker, Display, TEXT("Skinwalker took %s and wears colour %d"), *GetNameSafe(Taken), Color);
 	if (AHorrorGameMode* GameMode = GetWorld()->GetAuthGameMode<AHorrorGameMode>())
 	{
@@ -572,7 +593,11 @@ AHorrorCharacter* ASkinwalker::PickTarget(const TArray<AHorrorCharacter*>& Playe
 	for (AHorrorCharacter* P : Players)
 	{
 		// Самый одинокий, а из равных — ближайший
-		const float Score = FMath::Min(GetIsolation(P, Players), 100000.f) - GetDistanceTo(P) * 0.05f;
+		float Score = FMath::Min(GetIsolation(P, Players), 100000.f) - GetDistanceTo(P) * 0.05f;
+		if (P->IsInCar())
+		{
+			Score -= 1.0e6f; // в машине его не достать
+		}
 		if (Score > BestScore)
 		{
 			BestScore = Score;
@@ -688,4 +713,102 @@ FVector ASkinwalker::ClampToMap(const FVector& Point) const
 		FMath::Clamp(Point.X, -MapHalfSize, MapHalfSize),
 		FMath::Clamp(Point.Y, -MapHalfSize, MapHalfSize),
 		Point.Z);
+}
+
+// ---------------------------------------------------------------- чужие голоса
+
+void ASkinwalker::TryMimic(const TArray<AHorrorCharacter*>& Players, float Now)
+{
+	NextMimicTime = Now + 2.f; // не сложилось — попробуем чуть позже
+	if (State == ESkinwalkerState::Hunting || State == ESkinwalkerState::Dragging || Players.Num() == 0)
+	{
+		return;
+	}
+	float Nearest = TNumericLimits<float>::Max();
+	for (const AHorrorCharacter* P : Players)
+	{
+		Nearest = FMath::Min(Nearest, GetDistanceTo(P));
+	}
+	// Из леса зовёт издалека, в облике — говорит рядом с группой
+	const bool bDisguised = State == ESkinwalkerState::Disguised;
+	if (bDisguised ? Nearest > 2500.f : (Nearest < 700.f || Nearest > MimicRange))
+	{
+		return;
+	}
+
+	AHorrorPlayerState* Who = bDisguised ? MimicSource.Get() : nullptr;
+	if (Who && !Who->HasVoiceClips())
+	{
+		NextMimicTime = Now + 5.f; // голоса забранного пока нет — молчит
+		return;
+	}
+	if (!Who)
+	{
+		TArray<AHorrorPlayerState*> Candidates;
+		if (const AGameStateBase* GS = GetWorld()->GetGameState())
+		{
+			for (APlayerState* PS : GS->PlayerArray)
+			{
+				AHorrorPlayerState* HPS = Cast<AHorrorPlayerState>(PS);
+				if (HPS && HPS->HasVoiceClips())
+				{
+					Candidates.Add(HPS);
+				}
+			}
+		}
+		if (Candidates.Num() == 0)
+		{
+			NextMimicTime = Now + 5.f;
+			return;
+		}
+		Who = Candidates[FMath::RandRange(0, Candidates.Num() - 1)];
+	}
+	const int32 ClipId = Who->GetRandomClipId();
+	UE_LOG(LogSkinwalker, Display, TEXT("Skinwalker mimics %s (clip %d, %s)"), *Who->GetPlayerName(), ClipId,
+		bDisguised ? TEXT("disguised") : TEXT("from the woods"));
+	MulticastMimic(Who, ClipId);
+	NextMimicTime = Now + FMath::FRandRange(MimicInterval.X, MimicInterval.Y) * (bDisguised ? 0.6f : 1.f);
+}
+
+void ASkinwalker::MulticastMimic_Implementation(AHorrorPlayerState* Who, int32 ClipId)
+{
+	if (GetNetMode() == NM_DedicatedServer || !Who)
+	{
+		return;
+	}
+	const FVoiceClip* Clip = Who->FindClip(ClipId);
+	if (!Clip)
+	{
+		UE_LOG(LogSkinwalker, Display, TEXT("Mimic: clip %d of %s is not here yet"), ClipId, *Who->GetPlayerName());
+		return;
+	}
+	if (!MimicAttenuation)
+	{
+		MimicAttenuation = NewObject<USoundAttenuation>(this);
+		FSoundAttenuationSettings& Att = MimicAttenuation->Attenuation;
+		Att.bAttenuate = true;
+		Att.bSpatialize = true;
+		Att.AttenuationShape = EAttenuationShape::Sphere;
+		Att.AttenuationShapeExtents = FVector(300.f, 0.f, 0.f);
+		Att.FalloffDistance = FMath::Max(MimicRange - 300.f, 100.f);
+	}
+	constexpr float Pitch = 0.97f; // чуть ниже — почти незаметно, но не по себе
+	USoundWave* Sound = AHorrorPlayerState::MakeSound(this, *Clip);
+	USceneComponent* Mouth = DisguiseBody->IsVisible() ? DisguiseBody.Get() : MonsterBody.Get();
+	UAudioComponent* Audio = UGameplayStatics::SpawnSoundAttached(Sound, Mouth, NAME_None, FVector(0.f, 0.f, 160.f),
+		EAttachLocation::KeepRelativeOffset, true, 1.2f, Pitch, 0.f, MimicAttenuation);
+	if (Audio)
+	{
+		TWeakObjectPtr<UAudioComponent> Weak = Audio;
+		FTimerHandle StopHandle;
+		GetWorldTimerManager().SetTimer(StopHandle, [Weak]()
+		{
+			if (Weak.IsValid())
+			{
+				Weak->Stop();
+			}
+		}, Clip->GetDuration() / Pitch + 0.2f, false);
+	}
+	UE_LOG(LogSkinwalker, Display, TEXT("Mimic: playing %s clip %d (%.1fs, audio=%d)"), *Who->GetPlayerName(), ClipId,
+		Clip->GetDuration(), Audio ? 1 : 0);
 }
