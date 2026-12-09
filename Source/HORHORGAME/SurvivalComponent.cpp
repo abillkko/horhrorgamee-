@@ -1,0 +1,85 @@
+#include "SurvivalComponent.h"
+
+#include "GameFramework/Pawn.h"
+#include "GameFramework/GameStateBase.h"
+#include "GameFramework/PlayerState.h"
+#include "Engine/World.h"
+#include "Net/UnrealNetwork.h"
+
+USurvivalComponent::USurvivalComponent()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.TickInterval = 0.2f;
+	SetIsReplicatedByDefault(true);
+}
+
+void USurvivalComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(USurvivalComponent, Cold);
+	DOREPLIFETIME(USurvivalComponent, Sanity);
+}
+
+void USurvivalComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	if (!GetOwner() || !GetOwner()->HasAuthority())
+	{
+		return;
+	}
+
+	// Холод
+	if (bNearHeat)
+	{
+		AddCold(-WarmUpPerSecond * DeltaTime);
+	}
+	else
+	{
+		AddCold(ColdGainPerSecond * DeltaTime);
+	}
+
+	// Рассудок: в одиночку и на морозе он тает быстрее
+	const bool bTogether = IsAnyCompanionNearby();
+	if (bTogether)
+	{
+		AddSanity(SanityRegenTogetherPerSecond * DeltaTime);
+	}
+	else
+	{
+		const float ColdMultiplier = 1.f + GetColdAlpha();
+		AddSanity(-SanityLossAlonePerSecond * ColdMultiplier * DeltaTime);
+	}
+}
+
+void USurvivalComponent::AddSanity(float Delta)
+{
+	Sanity = FMath::Clamp(Sanity + Delta, 0.f, 100.f);
+}
+
+void USurvivalComponent::AddCold(float Delta)
+{
+	Cold = FMath::Clamp(Cold + Delta, 0.f, 100.f);
+}
+
+bool USurvivalComponent::IsAnyCompanionNearby() const
+{
+	const APawn* MyPawn = Cast<APawn>(GetOwner());
+	const UWorld* World = GetWorld();
+	if (!MyPawn || !World || !World->GetGameState())
+	{
+		return false;
+	}
+
+	const float RadiusSq = FMath::Square(CompanionRadius);
+	for (const APlayerState* PS : World->GetGameState()->PlayerArray)
+	{
+		const APawn* Other = PS ? PS->GetPawn() : nullptr;
+		if (Other && Other != MyPawn &&
+			FVector::DistSquared(Other->GetActorLocation(), MyPawn->GetActorLocation()) <= RadiusSq)
+		{
+			return true;
+		}
+	}
+	return false;
+}
