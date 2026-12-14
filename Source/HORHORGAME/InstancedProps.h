@@ -25,6 +25,9 @@ public:
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "Props")
 	void Rebuild();
 
+	/** Убрать копии в радиусе (поляна под хижину или логово). Возвращает, сколько убрано. */
+	int32 RemoveInstancesNear(const FVector& Center, float Radius);
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Props")
 	TObjectPtr<UStaticMesh> Mesh;
 

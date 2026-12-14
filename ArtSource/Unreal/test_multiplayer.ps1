@@ -1,7 +1,7 @@
 # Two game instances on this PC: listen server + client on 127.0.0.1.
 # Skinwalker spawns disguised (blue parka). Client sends 2 fake voice phrases (-FakeVoice),
 # the skinwalker must replay them on both machines. Screenshots: Saved/AutoShots/mp_server.png, mp_client.png
-$Engine = 'C:\Users\TECHNOLAB 2\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe'
+$Engine = "$env:USERPROFILE\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe"
 $Root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $Project = Join-Path $Root 'HORHORGAME.uproject'
 $Out = Join-Path $Root 'Saved\AutoShots'

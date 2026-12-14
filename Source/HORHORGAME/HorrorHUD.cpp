@@ -1,8 +1,10 @@
 #include "HorrorHUD.h"
 
+#include "HorrorArt.h"
 #include "HorrorCar.h"
 #include "HorrorCharacter.h"
 #include "HorrorGameInstance.h"
+#include "HorrorGameState.h"
 #include "HorrorPlayerState.h"
 #include "Skinwalker.h"
 #include "SurvivalComponent.h"
@@ -179,14 +181,99 @@ void AHorrorHUD::SetupFog()
 	}
 }
 
-void AHorrorHUD::DrawCentered(const FString& Text, float Y, const FLinearColor& Color, float Scale)
+// ================================================================ рисование
+
+namespace
 {
-	UFont* Font = GEngine ? GEngine->GetMediumFont() : nullptr;
-	float W = 0.f, H = 0.f;
-	GetTextSize(Text, W, H, Font, Scale);
-	DrawText(Text, FLinearColor(0.f, 0.f, 0.f, 0.8f), (Canvas->SizeX - W) * 0.5f + 2.f, Y + 2.f, Font, Scale);
-	DrawText(Text, Color, (Canvas->SizeX - W) * 0.5f, Y, Font, Scale);
+	const FLinearColor HudText(0.9f, 0.89f, 0.85f);
+	const FLinearColor HudDim(0.62f, 0.65f, 0.7f);
+	const FLinearColor HudRed(0.88f, 0.14f, 0.1f);
+	const FLinearColor HudFire(1.f, 0.55f, 0.18f);
+	const FLinearColor HudCold(0.55f, 0.78f, 1.f);
 }
+
+float AHorrorHUD::UI() const
+{
+	return FMath::Max(0.75f, Canvas->ClipY / 800.f);
+}
+
+UFont* AHorrorHUD::TextFont() const
+{
+	return GEngine ? GEngine->GetMediumFont() : nullptr;
+}
+
+FVector2D AHorrorHUD::Measure(const FString& Str, float Scale) const
+{
+	float W = 0.f, H = 0.f;
+	const_cast<AHorrorHUD*>(this)->GetTextSize(Str, W, H, TextFont(), Scale);
+	return FVector2D(W, H);
+}
+
+void AHorrorHUD::Text(const FString& Str, float X, float Y, const FLinearColor& Color, float Scale, bool bShadow)
+{
+	if (bShadow)
+	{
+		DrawText(Str, FLinearColor(0.f, 0.f, 0.f, 0.85f * Color.A), X + 2.f, Y + 2.f, TextFont(), Scale);
+	}
+	DrawText(Str, Color, X, Y, TextFont(), Scale);
+}
+
+void AHorrorHUD::TextCentered(const FString& Str, float Y, const FLinearColor& Color, float Scale)
+{
+	Text(Str, (Canvas->ClipX - Measure(Str, Scale).X) * 0.5f, Y, Color, Scale);
+}
+
+void AHorrorHUD::Panel(float X, float Y, float W, float H, float Alpha)
+{
+	DrawRect(FLinearColor(0.01f, 0.012f, 0.02f, Alpha), X, Y, W, H);
+}
+
+void AHorrorHUD::Bar(float X, float Y, float W, float H, float Alpha, const FLinearColor& Color, bool bPulse)
+{
+	DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.65f), X - 1.f, Y - 1.f, W + 2.f, H + 2.f);
+	FLinearColor C = Color;
+	if (bPulse)
+	{
+		C *= 0.65f + 0.35f * FMath::Abs(FMath::Sin(GetWorld()->GetTimeSeconds() * 5.f));
+		C.A = 1.f;
+	}
+	DrawRect(C, X, Y, W * FMath::Clamp(Alpha, 0.f, 1.f), H);
+	// Деления — шкала читается с одного взгляда
+	for (int32 i = 1; i < 10; ++i)
+	{
+		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.35f), X + W * i / 10.f, Y, 1.f, H);
+	}
+}
+
+TArray<FString> AHorrorHUD::Wrap(const FString& Str, float MaxWidth, float Scale) const
+{
+	TArray<FString> Lines;
+	TArray<FString> Paragraphs;
+	Str.ParseIntoArray(Paragraphs, TEXT("\n"), false);
+	for (const FString& Para : Paragraphs)
+	{
+		TArray<FString> Words;
+		Para.ParseIntoArrayWS(Words);
+		FString Line;
+		for (const FString& Word : Words)
+		{
+			const FString Try = Line.IsEmpty() ? Word : Line + TEXT(" ") + Word;
+			if (!Line.IsEmpty() && Measure(Try, Scale).X > MaxWidth)
+			{
+				Lines.Add(Line);
+				Line = Word;
+			}
+			else
+			{
+				Line = Try;
+			}
+		}
+		Lines.Add(Line);
+	}
+	return Lines;
+}
+
+// ================================================================ HUD
 
 void AHorrorHUD::DrawHUD()
 {
@@ -198,76 +285,351 @@ void AHorrorHUD::DrawHUD()
 
 	const APlayerController* PC = GetOwningPlayerController();
 	const AHorrorPlayerState* MyState = PC ? PC->GetPlayerState<AHorrorPlayerState>() : nullptr;
+	const AHorrorGameState* Story = GetWorld()->GetGameState<AHorrorGameState>();
+	const float S = UI();
 
-	// Забрали всех — конец
-	bool bAnyoneLeft = false;
-	if (const AGameStateBase* GS = GetWorld()->GetGameState())
+	if (Story && Story->IsEnding())
 	{
-		for (const APlayerState* PS : GS->PlayerArray)
-		{
-			const AHorrorPlayerState* HPS = Cast<AHorrorPlayerState>(PS);
-			bAnyoneLeft |= HPS && !HPS->IsTaken();
-		}
-	}
-	if (!bAnyoneLeft && MyState)
-	{
-		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.6f), 0.f, 0.f, Canvas->SizeX, Canvas->SizeY);
-		DrawCentered(TEXT("СКИНВОЛКЕР ЗАБРАЛ ВСЕХ"), Canvas->SizeY * 0.4f, FLinearColor(0.85f, 0.1f, 0.1f), 2.f);
-		DrawCentered(TEXT("Перезапуск..."), Canvas->SizeY * 0.4f + 60.f, FLinearColor::White, 1.f);
+		DrawSubtitles(Story);
+		DrawEnding(Story);
 		return;
 	}
+
 	if (MyState && MyState->IsTaken())
 	{
-		DrawCentered(TEXT("Тебя забрал скинволкер"), Canvas->SizeY * 0.15f, FLinearColor(0.85f, 0.1f, 0.1f), 1.6f);
-		DrawCentered(TEXT("Теперь он ходит в твоём облике. Друзья тебя не слышат."), Canvas->SizeY * 0.15f + 45.f,
-			FLinearColor(0.8f, 0.8f, 0.8f), 1.f);
+		// Наблюдатель: видит, как играют остальные
+		Panel(0.f, 0.f, Canvas->ClipX, 110.f * S, 0.6f);
+		TextCentered(TEXT("Тебя забрал скинволкер"), 22.f * S, HudRed, 1.6f * S);
+		TextCentered(TEXT("Теперь он ходит в твоём облике и говорит твоим голосом. Друзья тебя не слышат."), 66.f * S, HudDim, 1.f * S);
+		DrawSubtitles(Story);
 		return;
 	}
 
 	const AHorrorCharacter* Character = Cast<AHorrorCharacter>(GetOwningPawn());
-	const USurvivalComponent* Survival = Character ? Character->GetSurvival() : nullptr;
-	if (!Survival)
+	if (!Character || !Character->GetSurvival())
 	{
+		DrawSubtitles(Story);
 		return;
 	}
 
-	const float X = 30.f;
-	const float Y = Canvas->SizeY - 80.f;
-	DrawBar(X, Y, Survival->GetColdAlpha(), FLinearColor(0.5f, 0.75f, 1.f), TEXT("Холод"));
-	DrawBar(X, Y + 30.f, Survival->GetSanity() / 100.f, FLinearColor(0.85f, 0.3f, 0.3f), TEXT("Рассудок"));
+	DrawObjective(Story);
+	DrawMeters(Character);
+	DrawStoryMeters(Character, Story);
+	DrawPrompt(Character, Story);
+	DrawSubtitles(Story);
+	DrawChapterCard(Story);
 
 	switch (Character->GetSurvivorState())
 	{
 	case ESurvivorState::Dragged:
-		DrawCentered(TEXT("Тебя тащат в лес! Зови на помощь!"), Canvas->SizeY * 0.3f, FLinearColor(0.95f, 0.15f, 0.1f), 1.5f);
+		DrawRect(FLinearColor(0.4f, 0.f, 0.f, 0.25f), 0.f, 0.f, Canvas->ClipX, Canvas->ClipY);
+		TextCentered(TEXT("ТЕБЯ ТАЩАТ В ЛЕС"), Canvas->ClipY * 0.28f, HudRed, 2.f * S);
+		TextCentered(TEXT("Кричи! Друзья могут отбить тебя — им нужно догнать его и нажать E"), Canvas->ClipY * 0.28f + 56.f * S, HudText, 1.1f * S);
 		break;
 	case ESurvivorState::Stunned:
-		DrawCentered(TEXT("Ты оглушён..."), Canvas->SizeY * 0.3f, FLinearColor(0.9f, 0.6f, 0.5f), 1.3f);
+		TextCentered(TEXT("Ты оглушён..."), Canvas->ClipY * 0.3f, FLinearColor(0.9f, 0.6f, 0.5f), 1.4f * S);
+		TextCentered(TEXT("Товарищ может поднять тебя (E)"), Canvas->ClipY * 0.3f + 44.f * S, HudDim, 1.f * S);
 		break;
 	default:
 		break;
 	}
 
-	const FString Hint = Character->GetInteractHint();
-	if (!Hint.IsEmpty())
+	// Подсказка по управлению в начале
+	if (GetWorld()->GetTimeSeconds() < 30.f && (!Story || Story->Stage == EStoryStage::Drive))
 	{
-		DrawCentered(Hint, Canvas->SizeY * 0.62f, FLinearColor(1.f, 0.95f, 0.8f), 1.2f);
-	}
-
-	// Подсказка по управлению в первые секунды
-	if (GetWorld()->GetTimeSeconds() < 25.f)
-	{
-		DrawText(TEXT("WASD — идти, Shift — бег, F — фонарик, E — действие, Esc — меню"), FLinearColor(1.f, 1.f, 1.f, 0.8f),
-			30.f, 30.f, GEngine ? GEngine->GetSmallFont() : nullptr);
+		const FString Keys = TEXT("WASD — идти   Shift — бег   F — фонарик   E — действие   Esc — меню");
+		const FVector2D Size = Measure(Keys, 0.9f * S);
+		Panel((Canvas->ClipX - Size.X) * 0.5f - 14.f * S, 18.f * S, Size.X + 28.f * S, Size.Y + 12.f * S, 0.45f);
+		Text(Keys, (Canvas->ClipX - Size.X) * 0.5f, 24.f * S, HudDim, 0.9f * S, false);
 	}
 }
 
-void AHorrorHUD::DrawBar(float X, float Y, float Alpha, const FLinearColor& Color, const FString& Label)
+void AHorrorHUD::DrawChapterCard(const AHorrorGameState* Story)
 {
-	const float Width = 200.f;
-	const float Height = 12.f;
+	if (!Story)
+	{
+		return;
+	}
+	const float T = GetWorld()->GetTimeSeconds() - Story->StageChangedAt;
+	const float Duration = 6.f;
+	// В начале игры тоже показываем «Главу 1»
+	const float SinceStart = GetWorld()->GetTimeSeconds() - 1.f;
+	const float Show = Story->Stage == EStoryStage::Drive && Story->StageChangedAt < 0.f ? SinceStart : T;
+	if (Show < 0.f || Show > Duration)
+	{
+		return;
+	}
+	const float Alpha = FMath::Clamp(FMath::Min(Show / 0.8f, (Duration - Show) / 1.2f), 0.f, 1.f);
+	const float S = UI();
+	const float Y = Canvas->ClipY * 0.3f;
+	const FString Title = AHorrorGameState::GetChapterTitle(Story->Stage);
+	const FVector2D Size = Measure(Title, 2.4f * S);
+	DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.45f * Alpha), 0.f, Y - 30.f * S, Canvas->ClipX, Size.Y + 100.f * S);
+	TextCentered(Title, Y, FLinearColor(HudText.R, HudText.G, HudText.B, Alpha), 2.4f * S);
+	const float LineW = Size.X + 120.f * S;
+	DrawRect(FLinearColor(HudRed.R, HudRed.G, HudRed.B, Alpha), (Canvas->ClipX - LineW) * 0.5f, Y + Size.Y + 10.f * S, LineW, 2.f * S);
+	TextCentered(Story->GetObjective(), Y + Size.Y + 24.f * S, FLinearColor(HudDim.R, HudDim.G, HudDim.B, Alpha), 1.1f * S);
+}
 
-	DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.6f), X, Y, Width, Height);
-	DrawRect(Color, X, Y, Width * FMath::Clamp(Alpha, 0.f, 1.f), Height);
-	DrawText(Label, FLinearColor::White, X + Width + 10.f, Y - 3.f, GEngine ? GEngine->GetSmallFont() : nullptr);
+void AHorrorHUD::DrawObjective(const AHorrorGameState* Story)
+{
+	if (!Story)
+	{
+		return;
+	}
+	const float S = UI();
+	const float X = 28.f * S;
+	const float Y = 26.f * S;
+	const float MaxW = 460.f * S;
+	const FString Chapter = AHorrorGameState::GetChapterTitle(Story->Stage).ToUpper();
+	const TArray<FString> Lines = Wrap(Story->GetObjective(), MaxW, 1.05f * S);
+	const FString Detail = Story->GetObjectiveDetail();
+	const TArray<FString> DetailLines = Detail.IsEmpty() ? TArray<FString>() : Wrap(Detail, MaxW, 0.85f * S);
+
+	const float LineH = Measure(TEXT("Ag"), 1.05f * S).Y;
+	const float DetailH = Measure(TEXT("Ag"), 0.85f * S).Y;
+	const float H = 34.f * S + Lines.Num() * LineH + DetailLines.Num() * DetailH + 14.f * S;
+	Panel(X - 14.f * S, Y - 10.f * S, MaxW + 28.f * S, H, 0.5f);
+	DrawRect(HudRed, X - 14.f * S, Y - 10.f * S, 3.f * S, H);
+	Text(Chapter, X, Y, HudRed, 0.8f * S, false);
+	float LY = Y + 24.f * S;
+	for (const FString& L : Lines)
+	{
+		Text(L, X, LY, HudText, 1.05f * S);
+		LY += LineH;
+	}
+	LY += 4.f * S;
+	for (const FString& L : DetailLines)
+	{
+		Text(L, X, LY, HudDim, 0.85f * S);
+		LY += DetailH;
+	}
+}
+
+void AHorrorHUD::DrawSubtitles(const AHorrorGameState* Story)
+{
+	if (!Story || Story->Subtitles.Num() == 0)
+	{
+		return;
+	}
+	const FStorySubtitle& Line = Story->Subtitles[0];
+	if (Line.Shown < 0.f)
+	{
+		return;
+	}
+	const float S = UI();
+	const float Age = GetWorld()->GetTimeSeconds() - Line.Shown;
+	const float Alpha = FMath::Clamp(FMath::Min(Age / 0.25f, (Line.Duration - Age) / 0.4f + 1.f), 0.f, 1.f);
+	const float Scale = 1.15f * S;
+	const float MaxW = FMath::Min(1000.f * S, Canvas->ClipX - 80.f);
+	const FString Speaker = Line.Speaker.IsEmpty() ? FString() : Line.Speaker + TEXT(":  ");
+	const TArray<FString> Lines = Wrap(Speaker + Line.Text, MaxW, Scale);
+	const float LineH = Measure(TEXT("Ag"), Scale).Y;
+	float Y = Canvas->ClipY - 150.f * S - Lines.Num() * LineH;
+	float Widest = 0.f;
+	for (const FString& L : Lines)
+	{
+		Widest = FMath::Max(Widest, Measure(L, Scale).X);
+	}
+	Panel((Canvas->ClipX - Widest) * 0.5f - 18.f * S, Y - 8.f * S, Widest + 36.f * S, Lines.Num() * LineH + 16.f * S, 0.55f * Alpha);
+	for (int32 i = 0; i < Lines.Num(); ++i)
+	{
+		const float X = (Canvas->ClipX - Measure(Lines[i], Scale).X) * 0.5f;
+		if (i == 0 && !Speaker.IsEmpty() && Lines[0].StartsWith(Speaker))
+		{
+			// Имя говорящего — его цветом
+			FLinearColor SC = Line.Color;
+			SC.A = Alpha;
+			Text(Speaker, X, Y, SC, Scale);
+			Text(Lines[0].Mid(Speaker.Len()), X + Measure(Speaker, Scale).X, Y, FLinearColor(HudText.R, HudText.G, HudText.B, Alpha), Scale);
+		}
+		else
+		{
+			const FLinearColor C = Line.Speaker.IsEmpty() ? FLinearColor(0.82f, 0.85f, 0.9f, Alpha) : FLinearColor(HudText.R, HudText.G, HudText.B, Alpha);
+			Text(Lines[i], X, Y, C, Scale);
+		}
+		Y += LineH;
+	}
+}
+
+void AHorrorHUD::DrawCrosshair(bool bActive)
+{
+	const float S = UI();
+	const float Size = (bActive ? 6.f : 4.f) * S;
+	const FLinearColor C = bActive ? FLinearColor(1.f, 0.9f, 0.7f, 0.95f) : FLinearColor(1.f, 1.f, 1.f, 0.45f);
+	DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.5f), Canvas->ClipX * 0.5f - Size * 0.5f - 1.f, Canvas->ClipY * 0.5f - Size * 0.5f - 1.f, Size + 2.f, Size + 2.f);
+	DrawRect(C, Canvas->ClipX * 0.5f - Size * 0.5f, Canvas->ClipY * 0.5f - Size * 0.5f, Size, Size);
+}
+
+void AHorrorHUD::DrawPrompt(const AHorrorCharacter* Character, const AHorrorGameState* Story)
+{
+	const AHorrorCharacter::FInteractPrompt Prompt = Character->GetInteractPrompt();
+	DrawCrosshair(Prompt.IsSet() && Prompt.bEnabled);
+	if (!Prompt.IsSet())
+	{
+		return;
+	}
+	const float S = UI();
+	const float Scale = 1.1f * S;
+	const float Y = Canvas->ClipY * 0.5f + 60.f * S;
+	const FVector2D TextSize = Measure(Prompt.Text, Scale);
+	if (!Prompt.bEnabled)
+	{
+		TextCentered(Prompt.Text, Y, FLinearColor(HudDim.R, HudDim.G, HudDim.B, 0.9f), 0.95f * S);
+		return;
+	}
+	// [E] Текст   или   [Держи E] Текст
+	const FString Key = Prompt.bHold ? TEXT("Держи E") : TEXT("E");
+	const FVector2D KeySize = Measure(Key, 0.95f * S);
+	const float KeyW = KeySize.X + 18.f * S;
+	const float KeyH = TextSize.Y + 8.f * S;
+	const float Total = KeyW + 12.f * S + TextSize.X;
+	const float X = (Canvas->ClipX - Total) * 0.5f;
+	DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.6f), X - 2.f, Y - 6.f * S, KeyW + 4.f, KeyH + 4.f);
+	DrawRect(FLinearColor(0.9f, 0.88f, 0.82f, 0.95f), X, Y - 4.f * S, KeyW, KeyH);
+	Text(Key, X + 9.f * S, Y - 4.f * S + (KeyH - KeySize.Y) * 0.5f, FLinearColor(0.05f, 0.05f, 0.06f), 0.95f * S, false);
+	Text(Prompt.Text, X + KeyW + 12.f * S, Y, HudText, Scale);
+
+	// Шкала удержания: сжигание шкуры
+	if (Prompt.bHold && Story && (Story->bBurning || Story->BurnProgress > 0.f))
+	{
+		Bar(X, Y + KeyH + 8.f * S, Total, 6.f * S, Story->BurnProgress, HudFire, Story->bBurning);
+	}
+}
+
+void AHorrorHUD::DrawMeters(const AHorrorCharacter* Character)
+{
+	const USurvivalComponent* Survival = Character->GetSurvival();
+	const float S = UI();
+	const float X = 30.f * S;
+	const float W = 230.f * S;
+	const float H = 9.f * S;
+	float Y = Canvas->ClipY - 92.f * S;
+
+	const float Cold = Survival->GetColdAlpha();
+	const float Sanity = Survival->GetSanity() / 100.f;
+	Panel(X - 14.f * S, Y - 32.f * S, W + 28.f * S, 100.f * S, 0.4f);
+
+	Text(TEXT("Холод"), X, Y - 24.f * S, HudDim, 0.85f * S, false);
+	if (Survival->bNearHeat)
+	{
+		const FString Warm = TEXT("тепло");
+		Text(Warm, X + W - Measure(Warm, 0.85f * S).X, Y - 24.f * S, HudFire, 0.85f * S, false);
+	}
+	else if (Cold > 0.75f)
+	{
+		const FString Freeze = TEXT("замерзаешь!");
+		Text(Freeze, X + W - Measure(Freeze, 0.85f * S).X, Y - 24.f * S, HudCold, 0.85f * S, false);
+	}
+	Bar(X, Y, W, H, Cold, HudCold, Cold > 0.75f && !Survival->bNearHeat);
+
+	Y += 42.f * S;
+	Text(TEXT("Рассудок"), X, Y - 24.f * S, HudDim, 0.85f * S, false);
+	if (Sanity < 0.3f)
+	{
+		const FString Mad = TEXT("не верь глазам");
+		Text(Mad, X + W - Measure(Mad, 0.85f * S).X, Y - 24.f * S, HudRed, 0.85f * S, false);
+	}
+	Bar(X, Y, W, H, Sanity, FLinearColor(0.8f, 0.28f, 0.3f), Sanity < 0.3f);
+}
+
+void AHorrorHUD::DrawStoryMeters(const AHorrorCharacter* Character, const AHorrorGameState* Story)
+{
+	const float S = UI();
+	const float W = 250.f * S;
+	const float X = Canvas->ClipX - W - 30.f * S;
+	float Y = Canvas->ClipY - 60.f * S;
+
+	// Что в руках
+	FString Carry;
+	if (Character->HasTorch()) Carry = TEXT("Факел — оно не подойдёт к тебе");
+	else if (Character->IsCarryingLog()) Carry = TEXT("Полено — отнеси в печь");
+	if (!Carry.IsEmpty())
+	{
+		const FVector2D Size = Measure(Carry, 0.95f * S);
+		Panel(Canvas->ClipX - Size.X - 50.f * S, Y - 6.f * S, Size.X + 28.f * S, Size.Y + 12.f * S, 0.45f);
+		Text(Carry, Canvas->ClipX - Size.X - 36.f * S, Y, HudFire, 0.95f * S, false);
+		Y -= 50.f * S;
+	}
+	if (!Story)
+	{
+		return;
+	}
+
+	// Огонь в печи
+	if (Story->bStoveLit && Story->Stage >= EStoryStage::Cabin)
+	{
+		const float Fuel = Story->FireFuel / AHorrorGameState::MaxFireFuel;
+		const bool bLow = Story->FireFuel < 20.f;
+		Panel(X - 14.f * S, Y - 32.f * S, W + 28.f * S, 52.f * S, 0.4f);
+		Text(Story->IsFireBurning() ? TEXT("Огонь в печи") : TEXT("Огонь погас!"), X, Y - 24.f * S,
+			Story->IsFireBurning() ? HudDim : HudRed, 0.85f * S, false);
+		const FString Secs = FString::Printf(TEXT("%d с"), FMath::CeilToInt(Story->FireFuel));
+		Text(Secs, X + W - Measure(Secs, 0.85f * S).X, Y - 24.f * S, bLow ? HudRed : HudFire, 0.85f * S, false);
+		Bar(X, Y, W, 9.f * S, Fuel, HudFire, bLow);
+		Y -= 70.f * S;
+	}
+
+	// До рассвета — крупно сверху
+	if (Story->Stage == EStoryStage::Night)
+	{
+		const int32 Left = FMath::CeilToInt(Story->GetNightTimeLeft());
+		const FString Timer = FString::Printf(TEXT("%d:%02d"), Left / 60, Left % 60);
+		TextCentered(TEXT("ДО РАССВЕТА"), 22.f * S, HudDim, 0.8f * S);
+		TextCentered(Timer, 44.f * S, HudText, 1.8f * S);
+	}
+
+	// Шкура горит — видят все
+	if (Story->Stage == EStoryStage::Lair && (Story->bBurning || Story->BurnProgress > 0.f))
+	{
+		const float BW = 420.f * S;
+		const float BX = (Canvas->ClipX - BW) * 0.5f;
+		TextCentered(Story->bBurning ? TEXT("ШКУРА ГОРИТ") : TEXT("Огонь у шкуры погас — вернись и держи E"), 24.f * S,
+			Story->bBurning ? HudFire : HudDim, 0.95f * S);
+		Bar(BX, 56.f * S, BW, 10.f * S, Story->BurnProgress, HudFire, Story->bBurning);
+	}
+}
+
+void AHorrorHUD::DrawEnding(const AHorrorGameState* Story)
+{
+	const float S = UI();
+	const bool bWin = Story->Stage == EStoryStage::Victory;
+	const float Since = GetWorld()->GetTimeSeconds() - Story->StageChangedAt;
+	const float Alpha = FMath::Clamp(Since / 3.f, 0.f, 1.f);
+	DrawRect(bWin ? FLinearColor(0.12f, 0.06f, 0.03f, 0.55f * Alpha) : FLinearColor(0.f, 0.f, 0.f, 0.75f * Alpha), 0.f, 0.f, Canvas->ClipX, Canvas->ClipY);
+
+	float Y = Canvas->ClipY * 0.22f;
+	const FLinearColor TitleColor = bWin ? FLinearColor(1.f, 0.78f, 0.5f, Alpha) : FLinearColor(HudRed.R, HudRed.G, HudRed.B, Alpha);
+	TextCentered(bWin ? TEXT("РАССВЕТ") : TEXT("ЧЁРНЫЙ ПЕРЕВАЛ"), Y, TitleColor, 3.f * S);
+	Y += 90.f * S;
+	TextCentered(bWin ? TEXT("Первая шкура сгорела. Тот, кто носит шкуры, больше никого не позовёт.")
+		: TEXT("Скинволкер забрал всех. Теперь он ждёт следующих — вашими голосами."),
+		Y, FLinearColor(HudText.R, HudText.G, HudText.B, Alpha), 1.15f * S);
+	Y += 70.f * S;
+
+	// Кто выжил
+	if (const AGameStateBase* GS = GetWorld()->GetGameState())
+	{
+		for (const APlayerState* PS : GS->PlayerArray)
+		{
+			const AHorrorPlayerState* HPS = Cast<AHorrorPlayerState>(PS);
+			if (!HPS)
+			{
+				continue;
+			}
+			const FString Name = HorrorArt::ColorName(HPS->ColorIndex);
+			const FString Fate = HPS->IsTaken() ? TEXT("забран") : (bWin ? TEXT("встретил рассвет") : TEXT("пропал"));
+			FLinearColor Parka = AHorrorPlayerState::GetParkaColor(HPS->ColorIndex);
+			Parka.A = Alpha;
+			const FString Left = Name + TEXT("  —  ");
+			const FVector2D LS = Measure(Left, 1.1f * S);
+			const FVector2D RS = Measure(Fate, 1.1f * S);
+			const float X = (Canvas->ClipX - LS.X - RS.X) * 0.5f;
+			Text(Left, X, Y, Parka, 1.1f * S);
+			Text(Fate, X + LS.X, Y, HPS->IsTaken() ? FLinearColor(HudRed.R, HudRed.G, HudRed.B, Alpha) : FLinearColor(HudText.R, HudText.G, HudText.B, Alpha), 1.1f * S);
+			Y += 40.f * S;
+		}
+	}
+	const int32 Left = FMath::CeilToInt(Story->GetRestartTimeLeft());
+	TextCentered(FString::Printf(TEXT("Новая ночь через %d с"), Left), Canvas->ClipY * 0.9f, FLinearColor(HudDim.R, HudDim.G, HudDim.B, Alpha), 1.f * S);
 }

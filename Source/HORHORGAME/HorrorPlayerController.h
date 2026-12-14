@@ -30,9 +30,18 @@ public:
 
 	static FString LoadLastIp();
 
+	/** Сервер → этому игроку: показать записку/дневник. */
+	UFUNCTION(Client, Reliable)
+	void ClientShowReadable(const FString& Title, const FString& Body);
+
+	bool IsReadableOpen() const { return ReadableWidget.IsValid(); }
+	void CloseReadable();
+
 private:
 	void TogglePauseMenu();
 
 	TSharedPtr<SWidget> MenuWidget;
+	TSharedPtr<SWidget> ReadableWidget;
+	FVector ReadableOpenedAt = FVector::ZeroVector;
 	bool bMainMenuOpen = false;
 };

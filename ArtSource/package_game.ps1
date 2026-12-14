@@ -2,7 +2,7 @@
 # Shipping config, Windows 64-bit. Takes 10-30 minutes the first time.
 param([string]$Config = 'Shipping')
 $Root = Resolve-Path (Join-Path $PSScriptRoot '..')
-$UAT = 'C:\Users\TECHNOLAB 2\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat'
+$UAT = "$env:USERPROFILE\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat"
 $Out = Join-Path $Root 'Build'
 # Start clean so files from another config (Development exe, test saves) do not end up in the zip
 $OldGame = Join-Path $Out 'Windows'

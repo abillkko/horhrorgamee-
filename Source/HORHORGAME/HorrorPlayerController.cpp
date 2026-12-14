@@ -2,6 +2,8 @@
 
 #include "HorrorGameInstance.h"
 #include "HorrorMenu.h"
+#include "HorrorSettings.h"
+#include "GameFramework/Pawn.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Kismet/GameplayStatics.h"
@@ -22,6 +24,10 @@ namespace
 void AHorrorPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
+	if (IsLocalController())
+	{
+		FHorrorSettings::Get().ApplyAudio(this);
+	}
 	if (IsLocalController() && UHorrorGameInstance::IsMenuWorld(GetWorld()))
 	{
 		FString Error;
@@ -60,6 +66,7 @@ void AHorrorPlayerController::BeginPlay()
 void AHorrorPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	HideMenu();
+	CloseReadable();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -80,10 +87,46 @@ void AHorrorPlayerController::PlayerTick(float DeltaTime)
 		Rot.Pitch = -4.f;
 		SetControlRotation(Rot);
 	}
+	// Отошёл от места, где читал, — записка закрывается сама
+	if (ReadableWidget.IsValid() && GetPawn() && FVector::Dist(GetPawn()->GetActorLocation(), ReadableOpenedAt) > 350.f)
+	{
+		CloseReadable();
+	}
+}
+
+void AHorrorPlayerController::ClientShowReadable_Implementation(const FString& Title, const FString& Body)
+{
+	if (!GEngine || !GEngine->GameViewport)
+	{
+		return;
+	}
+	CloseReadable();
+	TSharedRef<SHorrorReadable> Widget = SNew(SHorrorReadable).Title(Title).Body(Body);
+	ReadableWidget = Widget;
+	ReadableOpenedAt = GetPawn() ? GetPawn()->GetActorLocation() : FVector::ZeroVector;
+	GEngine->GameViewport->AddViewportWidgetContent(Widget, 50);
+	UE_LOG(LogHorrorMenu, Display, TEXT("Readable shown: %s"), *Title);
+}
+
+void AHorrorPlayerController::CloseReadable()
+{
+	if (ReadableWidget.IsValid())
+	{
+		if (GEngine && GEngine->GameViewport)
+		{
+			GEngine->GameViewport->RemoveViewportWidgetContent(ReadableWidget.ToSharedRef());
+		}
+		ReadableWidget.Reset();
+	}
 }
 
 void AHorrorPlayerController::TogglePauseMenu()
 {
+	if (ReadableWidget.IsValid() && !IsMenuOpen())
+	{
+		CloseReadable(); // Esc сначала закрывает записку
+		return;
+	}
 	if (IsMenuOpen())
 	{
 		if (!bMainMenuOpen)

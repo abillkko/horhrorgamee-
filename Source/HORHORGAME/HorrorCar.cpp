@@ -76,6 +76,20 @@ void AHorrorCar::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifeti
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AHorrorCar, Move);
 	DOREPLIFETIME(AHorrorCar, Occupants);
+	DOREPLIFETIME(AHorrorCar, bEngineDead);
+}
+
+void AHorrorCar::KillEngine()
+{
+	bEngineDead = true;
+	OnRep_EngineDead();
+}
+
+void AHorrorCar::OnRep_EngineDead()
+{
+	// Фары гаснут вместе с мотором
+	HeadlightLeft->SetVisibility(!bEngineDead);
+	HeadlightRight->SetVisibility(!bEngineDead);
 }
 
 void AHorrorCar::BeginPlay()
@@ -369,7 +383,8 @@ bool AHorrorCar::FitToGround(const FVector& XY, float InYaw, FVector& OutLocatio
 void AHorrorCar::Simulate(float DeltaSeconds)
 {
 	const bool bHasDriver = GetDriver() != nullptr;
-	const float Throttle = bHasDriver ? FMath::Clamp(DriverInput.Y, -1.f, 1.f) : 0.f;
+	// Бензин кончился — газ не работает, только руль и накат
+	const float Throttle = bHasDriver && !bEngineDead ? FMath::Clamp(DriverInput.Y, -1.f, 1.f) : 0.f;
 	const float Steer = bHasDriver ? FMath::Clamp(DriverInput.X, -1.f, 1.f) : 0.f;
 
 	// Газ, тормоз, задний ход, накат

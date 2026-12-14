@@ -38,3 +38,26 @@ void AInstancedProps::Rebuild()
 		Instances->AddInstances(InstanceTransforms, false);
 	}
 }
+
+int32 AInstancedProps::RemoveInstancesNear(const FVector& Center, float Radius)
+{
+	if (!Instances)
+	{
+		return 0;
+	}
+	TArray<int32> ToRemove;
+	const float RadiusSq = Radius * Radius;
+	for (int32 i = 0; i < Instances->GetInstanceCount(); ++i)
+	{
+		FTransform T;
+		if (Instances->GetInstanceTransform(i, T, true) && FVector::DistSquared2D(T.GetLocation(), Center) < RadiusSq)
+		{
+			ToRemove.Add(i);
+		}
+	}
+	if (ToRemove.Num() > 0)
+	{
+		Instances->RemoveInstances(ToRemove);
+	}
+	return ToRemove.Num();
+}

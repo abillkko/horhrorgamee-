@@ -2,7 +2,7 @@
 # 1) car_drive: one player starts in the driver seat and drives by itself (-AutoDrive).
 # 2) car_server/car_client: the host stays outside, the client drives (client-side car simulation),
 #    the host must see the car move. Screenshots in Saved/AutoShots.
-$Engine = 'C:\Users\TECHNOLAB 2\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe'
+$Engine = "$env:USERPROFILE\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe"
 $Root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $Project = Join-Path $Root 'HORHORGAME.uproject'
 $Out = Join-Path $Root 'Saved\AutoShots'

@@ -78,8 +78,32 @@ public:
 	/** Водитель-клиент сообщает серверу, где машина. */
 	void SendCarMove(AHorrorCar* InCar, const FVector& Location, const FRotator& Rotation, float Speed);
 
-	/** Подсказка для HUD (только у своего игрока). */
-	FString GetInteractHint() const;
+	/** Подсказка для HUD (только у своего игрока): что сделает E. */
+	struct FInteractPrompt
+	{
+		FString Text;
+		bool bHold = false;     // держать E
+		bool bEnabled = true;   // false — просто пояснение, нажать нельзя
+		bool IsSet() const { return !Text.IsEmpty(); }
+	};
+	FInteractPrompt GetInteractPrompt() const;
+
+	/** Что игрок несёт. */
+	bool IsCarryingLog() const { return bCarryingLog; }
+	bool HasTorch() const { return bHasTorch; }
+
+	/** Сервер. */
+	void SetCarryingLog(bool bCarry);
+	void SetTorch(bool bTorch);
+
+	/** Держит ли сейчас E (для шкалы удержания в HUD). */
+	bool IsHoldingInteract() const { return bInteractHeld; }
+
+	/** Ближайший сюжетный предмет, с которым можно что-то сделать. */
+	class AStoryInteractable* FindInteractable() const;
+
+	/** Применить настройки (FOV, яркость) — после изменения в меню. */
+	void ApplySettings();
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Horror")
@@ -122,7 +146,9 @@ private:
 	void StartSprint();
 	void StopSprint();
 	void Interact();
+	void InteractReleased();
 	void ToggleFlashlight();
+	void UpdateCarried();
 	void UpdateSpeed();
 	void UpdateScreenEffects(float DeltaSeconds);
 	void UpdateColor();
@@ -134,6 +160,12 @@ private:
 
 	UFUNCTION(Server, Reliable)
 	void ServerInteract();
+
+	UFUNCTION(Server, Reliable)
+	void ServerInteractReleased();
+
+	UFUNCTION()
+	void OnRep_Carried();
 
 	UFUNCTION(Server, Reliable)
 	void ServerSetFlashlight(bool bOn);
@@ -167,6 +199,39 @@ private:
 
 	UPROPERTY(Replicated)
 	int32 CarSeat = INDEX_NONE;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Carried)
+	bool bCarryingLog = false;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Carried)
+	bool bHasTorch = false;
+
+	bool bInteractHeld = false;
+
+	/** Что в руках: видно себе (у камеры) и другим (у тела). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<USceneComponent>> HeldParts;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USceneComponent> HeldLogFP;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USceneComponent> HeldLogTP;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USceneComponent> HeldTorchFP;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USceneComponent> HeldTorchTP;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UPointLightComponent> TorchLight;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UStaticMeshComponent> TorchFlameFP;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UStaticMeshComponent> TorchFlameTP;
 
 	float LastCarYaw = 0.f;
 	bool bHadCarYaw = false;

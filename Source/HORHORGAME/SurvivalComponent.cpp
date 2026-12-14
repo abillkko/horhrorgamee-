@@ -1,6 +1,8 @@
 #include "SurvivalComponent.h"
 
 #include "HorrorCharacter.h"
+#include "StoryActors.h"
+#include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
@@ -19,6 +21,7 @@ void USurvivalComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& O
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(USurvivalComponent, Cold);
 	DOREPLIFETIME(USurvivalComponent, Sanity);
+	DOREPLIFETIME(USurvivalComponent, bNearHeat);
 }
 
 void USurvivalComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -30,10 +33,27 @@ void USurvivalComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 		return;
 	}
 
+	// Тепло: бочка с огнём, натопленная хижина, факел в руке
+	const AHorrorCharacter* Me = Cast<AHorrorCharacter>(GetOwner());
+	bNearHeat = false;
+	if (Me && !Me->IsInCar())
+	{
+		bNearHeat = Me->HasTorch();
+		for (TActorIterator<AStoryProp> It(GetWorld()); It && !bNearHeat; ++It)
+		{
+			bNearHeat = It->IsHeatSource() && FVector::Dist(It->GetActorLocation(), Me->GetActorLocation()) < 450.f;
+		}
+		for (TActorIterator<ACabin> It(GetWorld()); It && !bNearHeat; ++It)
+		{
+			bNearHeat = It->IsWarmInside(Me->GetActorLocation());
+		}
+	}
+
 	// Холод
 	if (bNearHeat)
 	{
 		AddCold(-WarmUpPerSecond * DeltaTime);
+		AddSanity(SanityRegenTogetherPerSecond * DeltaTime); // у огня и на душе спокойнее
 	}
 	else
 	{

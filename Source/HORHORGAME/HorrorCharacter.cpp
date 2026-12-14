@@ -1,11 +1,17 @@
 #include "HorrorCharacter.h"
 
+#include "HorrorArt.h"
 #include "HorrorCar.h"
+#include "HorrorGameMode.h"
+#include "HorrorPlayerController.h"
 #include "HorrorPlayerState.h"
+#include "HorrorSettings.h"
 #include "Skinwalker.h"
+#include "StoryActors.h"
 #include "SurvivalComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -74,6 +80,8 @@ void AHorrorCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	DOREPLIFETIME(AHorrorCharacter, bFlashlightOn);
 	DOREPLIFETIME(AHorrorCharacter, Car);
 	DOREPLIFETIME(AHorrorCharacter, CarSeat);
+	DOREPLIFETIME(AHorrorCharacter, bCarryingLog);
+	DOREPLIFETIME(AHorrorCharacter, bHasTorch);
 }
 
 void AHorrorCharacter::BeginPlay()
@@ -83,6 +91,108 @@ void AHorrorCharacter::BeginPlay()
 	{
 		Body->SetStaticMesh(LoadedBody);
 	}
+
+	// Полено и факел: у себя — перед камерой, у других — в руках тела
+	if (GetNetMode() != NM_DedicatedServer)
+	{
+		using namespace HorrorArt;
+		const FLinearColor LogColor(0.62f, 0.46f, 0.3f);
+		const FLinearColor StickColor(0.3f, 0.2f, 0.12f);
+		const FLinearColor Flame = FLinearColor(1.f, 0.42f, 0.1f) * 2.f;
+		auto Pivot = [this](USceneComponent* Parent, const FVector& Loc, bool bFirstPerson)
+		{
+			USceneComponent* P = AddPivot(this, Parent, Loc, &HeldParts);
+			P->SetVisibility(false, true);
+			return P;
+		};
+		auto Part = [this](USceneComponent* Parent, EArtShape Shape, const FVector& Loc, const FVector& Size, const FRotator& Rot,
+			const FLinearColor& Color, EArtMat Mat, bool bFirstPerson)
+		{
+			UStaticMeshComponent* C = AddPart(this, Parent, Shape, Loc, Size, Rot, Color, Mat, false, &HeldParts);
+			C->SetOnlyOwnerSee(bFirstPerson);
+			C->SetOwnerNoSee(!bFirstPerson);
+			C->SetVisibility(false);
+			return C;
+		};
+		HeldLogFP = Pivot(Camera, FVector(48.f, 2.f, -34.f), true);
+		Part(HeldLogFP, EArtShape::Cylinder, FVector::ZeroVector, FVector(15.f, 15.f, 70.f), FRotator(0.f, 10.f, 90.f), LogColor, EArtMat::Bark, true);
+		HeldLogTP = Pivot(GetCapsuleComponent(), FVector(38.f, 0.f, 5.f), false);
+		Part(HeldLogTP, EArtShape::Cylinder, FVector::ZeroVector, FVector(15.f, 15.f, 70.f), FRotator(0.f, 0.f, 90.f), LogColor, EArtMat::Bark, false);
+
+		HeldTorchFP = Pivot(Camera, FVector(70.f, 34.f, -44.f), true);
+		Part(HeldTorchFP, EArtShape::Cylinder, FVector::ZeroVector, FVector(3.5f, 3.5f, 50.f), FRotator(-20.f, 0.f, 0.f), StickColor, EArtMat::Bark, true);
+		TorchFlameFP = Part(HeldTorchFP, EArtShape::Sphere, FVector(8.5f, 0.f, 26.f), FVector(7.f, 7.f, 12.f), FRotator::ZeroRotator, Flame, EArtMat::Glow, true);
+		HeldTorchTP = Pivot(GetCapsuleComponent(), FVector(30.f, 26.f, 10.f), false);
+		Part(HeldTorchTP, EArtShape::Cylinder, FVector::ZeroVector, FVector(5.f, 5.f, 60.f), FRotator(-15.f, 0.f, 0.f), StickColor, EArtMat::Bark, false);
+		TorchFlameTP = Part(HeldTorchTP, EArtShape::Sphere, FVector(8.f, 0.f, 31.f), FVector(12.f, 12.f, 20.f), FRotator::ZeroRotator, Flame, EArtMat::Glow, false);
+
+		TorchLight = NewObject<UPointLightComponent>(this, TEXT("TorchLight"));
+		TorchLight->SetupAttachment(GetCapsuleComponent());
+		TorchLight->SetRelativeLocation(FVector(60.f, 40.f, 80.f)); // чуть впереди — не слепит само себя
+		TorchLight->IntensityUnits = ELightUnits::Candelas;
+		TorchLight->SetIntensity(60.f);
+		TorchLight->SetAttenuationRadius(1300.f);
+		TorchLight->SetLightColor(FLinearColor(1.f, 0.55f, 0.25f));
+		TorchLight->SetCastShadows(false);
+		TorchLight->SetVisibility(false);
+		TorchLight->RegisterComponent();
+		HeldParts.Add(TorchLight);
+		UpdateCarried();
+	}
+	if (IsLocallyControlled())
+	{
+		ApplySettings();
+	}
+}
+
+void AHorrorCharacter::SetCarryingLog(bool bCarry)
+{
+	bCarryingLog = bCarry;
+	OnRep_Carried();
+}
+
+void AHorrorCharacter::SetTorch(bool bTorch)
+{
+	bHasTorch = bTorch;
+	if (bTorch)
+	{
+		bCarryingLog = false;
+	}
+	OnRep_Carried();
+}
+
+void AHorrorCharacter::OnRep_Carried()
+{
+	UpdateCarried();
+}
+
+void AHorrorCharacter::UpdateCarried()
+{
+	const bool bShow = !Car && SurvivorState != ESurvivorState::Dragged;
+	auto Show = [](USceneComponent* C, bool bVisible)
+	{
+		if (C)
+		{
+			C->SetVisibility(bVisible, true);
+		}
+	};
+	Show(HeldLogFP, bShow && bCarryingLog);
+	Show(HeldLogTP, bShow && bCarryingLog);
+	Show(HeldTorchFP, bShow && bHasTorch);
+	Show(HeldTorchTP, bShow && bHasTorch);
+	Show(TorchLight, bShow && bHasTorch);
+}
+
+void AHorrorCharacter::ApplySettings()
+{
+	const FHorrorSettings& S = FHorrorSettings::Get();
+	if (Camera)
+	{
+		Camera->SetFieldOfView(S.FieldOfView);
+		Camera->PostProcessSettings.bOverride_AutoExposureBias = true;
+		Camera->PostProcessSettings.AutoExposureBias = S.Brightness;
+	}
+	S.ApplyAudio(this);
 }
 
 int32 AHorrorCharacter::GetColorIndex() const
@@ -179,6 +289,7 @@ void AHorrorCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 	Input->BindAction(SprintAction, ETriggerEvent::Started, this, &AHorrorCharacter::StartSprint);
 	Input->BindAction(SprintAction, ETriggerEvent::Completed, this, &AHorrorCharacter::StopSprint);
 	Input->BindAction(InteractAction, ETriggerEvent::Started, this, &AHorrorCharacter::Interact);
+	Input->BindAction(InteractAction, ETriggerEvent::Completed, this, &AHorrorCharacter::InteractReleased);
 	Input->BindAction(FlashlightAction, ETriggerEvent::Started, this, &AHorrorCharacter::ToggleFlashlight);
 }
 
@@ -213,8 +324,9 @@ void AHorrorCharacter::StopMove(const FInputActionValue& Value)
 void AHorrorCharacter::Look(const FInputActionValue& Value)
 {
 	const FVector2D Axis = Value.Get<FVector2D>();
-	AddControllerYawInput(Axis.X);
-	AddControllerPitchInput(-Axis.Y);
+	const FHorrorSettings& S = FHorrorSettings::Get();
+	AddControllerYawInput(Axis.X * S.Sensitivity);
+	AddControllerPitchInput((S.bInvertY ? Axis.Y : -Axis.Y) * S.Sensitivity);
 }
 
 void AHorrorCharacter::DoJump()
@@ -263,11 +375,31 @@ void AHorrorCharacter::OnRep_Flashlight()
 
 void AHorrorCharacter::Interact()
 {
+	// Открыта записка — E её закрывает
+	if (AHorrorPlayerController* PC = Cast<AHorrorPlayerController>(GetController()))
+	{
+		if (PC->IsReadableOpen())
+		{
+			PC->CloseReadable();
+			return;
+		}
+	}
+	bInteractHeld = true;
 	ServerInteract();
+}
+
+void AHorrorCharacter::InteractReleased()
+{
+	if (bInteractHeld)
+	{
+		bInteractHeld = false;
+		ServerInteractReleased();
+	}
 }
 
 void AHorrorCharacter::ServerInteract_Implementation()
 {
+	bInteractHeld = true;
 	if (!IsAlive())
 	{
 		return;
@@ -294,11 +426,58 @@ void AHorrorCharacter::ServerInteract_Implementation()
 			return;
 		}
 	}
+	// Сюжетный предмет: записка, печь, дневник, поленница, шкура
+	if (AStoryInteractable* Item = FindInteractable())
+	{
+		AHorrorGameMode* GameMode = GetWorld()->GetAuthGameMode<AHorrorGameMode>();
+		if (GameMode && Item->CanUse(this) && GameMode->HandleInteract(this, Item))
+		{
+			return;
+		}
+	}
 	// Сесть в машину
 	if (AHorrorCar* NearCar = FindCarNearby())
 	{
 		NearCar->Enter(this);
 	}
+}
+
+void AHorrorCharacter::ServerInteractReleased_Implementation()
+{
+	bInteractHeld = false;
+	if (AHorrorGameMode* GameMode = GetWorld()->GetAuthGameMode<AHorrorGameMode>())
+	{
+		GameMode->StopInteract(this);
+	}
+}
+
+AStoryInteractable* AHorrorCharacter::FindInteractable() const
+{
+	AStoryInteractable* Best = nullptr;
+	float BestDist = TNumericLimits<float>::Max();
+	const FVector Eye = GetPawnViewLocation();
+	for (TActorIterator<AStoryInteractable> It(GetWorld()); It; ++It)
+	{
+		if (It->IsUsed() || It->IsHidden())
+		{
+			continue;
+		}
+		const float Dist = FVector::Dist2D(It->GetActorLocation(), GetActorLocation());
+		if (Dist > It->GetUseRadius() || FMath::Abs(It->GetActorLocation().Z - GetActorLocation().Z) > 250.f)
+		{
+			continue;
+		}
+		// Чуть выгоднее то, на что смотришь
+		const FVector To = (It->GetActorLocation() - Eye).GetSafeNormal2D();
+		const float Facing = FVector::DotProduct(GetBaseAimRotation().Vector().GetSafeNormal2D(), To);
+		const float Score = Dist - Facing * 80.f;
+		if (Score < BestDist && !It->GetHint(this).IsEmpty())
+		{
+			BestDist = Score;
+			Best = *It;
+		}
+	}
+	return Best;
 }
 
 AHorrorCar* AHorrorCharacter::FindCarNearby() const
@@ -314,15 +493,17 @@ AHorrorCar* AHorrorCharacter::FindCarNearby() const
 	return nullptr;
 }
 
-FString AHorrorCharacter::GetInteractHint() const
+AHorrorCharacter::FInteractPrompt AHorrorCharacter::GetInteractPrompt() const
 {
+	FInteractPrompt Prompt;
 	if (!IsAlive())
 	{
-		return FString();
+		return Prompt;
 	}
 	if (Car)
 	{
-		return IsDriving() ? TEXT("W/S — газ и тормоз, A/D — руль, [E] выйти") : TEXT("[E] Выйти из машины");
+		Prompt.Text = TEXT("Выйти из машины");
+		return Prompt;
 	}
 	bool bCheck = false;
 	for (TActorIterator<ASkinwalker> It(GetWorld()); It; ++It)
@@ -331,13 +512,16 @@ FString AHorrorCharacter::GetInteractHint() const
 		switch (It->GetState())
 		{
 		case ESkinwalkerState::Dragging:
-			if (Dist < 450.f) return TEXT("[E] Отбить товарища!");
+			if (Dist < 450.f) { Prompt.Text = TEXT("Отбить товарища!"); return Prompt; }
 			break;
 		case ESkinwalkerState::Hunting:
-			if (Dist < 350.f) return TEXT("[E] Отбиваться");
+			if (Dist < 350.f) { Prompt.Text = TEXT("Отбиваться"); return Prompt; }
 			break;
 		case ESkinwalkerState::Disguised:
 			bCheck |= Dist < 350.f;
+			break;
+		case ESkinwalkerState::AnimalForm:
+			if (Dist < 420.f) { Prompt.Text = TEXT("Спугнуть зверя"); return Prompt; }
 			break;
 		default:
 			break;
@@ -352,17 +536,33 @@ FString AHorrorCharacter::GetInteractHint() const
 		const float Dist = GetDistanceTo(*It);
 		if (It->GetSurvivorState() == ESurvivorState::Stunned && Dist < 250.f)
 		{
-			return TEXT("[E] Поднять");
+			Prompt.Text = TEXT("Поднять товарища");
+			return Prompt;
 		}
 		// Как и у переодетого скинволкера — по подсказке их не отличить
 		bCheck |= It->IsAlive() && !It->IsInCar() && Dist < 350.f;
 	}
+	if (const AStoryInteractable* Item = FindInteractable())
+	{
+		Prompt.Text = Item->GetHint(this);
+		Prompt.bHold = Item->IsHold() && Item->CanUse(this);
+		Prompt.bEnabled = Item->CanUse(this);
+		if (Prompt.bEnabled || !bCheck)
+		{
+			return Prompt;
+		}
+	}
 	const bool bCar = FindCarNearby() != nullptr;
+	Prompt = FInteractPrompt();
 	if (bCheck)
 	{
-		return bCar ? TEXT("[E] Проверить / сесть в машину") : TEXT("[E] Проверить");
+		Prompt.Text = bCar ? TEXT("Проверить товарища / сесть в машину") : TEXT("Проверить товарища");
 	}
-	return bCar ? TEXT("[E] Сесть в машину") : FString();
+	else if (bCar)
+	{
+		Prompt.Text = TEXT("Сесть в машину");
+	}
+	return Prompt;
 }
 
 // ---------------------------------------------------------------- Машина
@@ -452,6 +652,14 @@ void AHorrorCharacter::SetDragged(ASkinwalker* By)
 		return;
 	}
 	GetWorldTimerManager().ClearTimer(RecoverHandle);
+	bCarryingLog = false; // полено падает в снег
+	if (bHasTorch)
+	{
+		if (AHorrorGameMode* GameMode = GetWorld()->GetAuthGameMode<AHorrorGameMode>())
+		{
+			GameMode->TorchLost(this);
+		}
+	}
 	SurvivorState = ESurvivorState::Dragged;
 	ApplySurvivorState();
 	AttachToActor(By, FAttachmentTransformRules::KeepWorldTransform);
@@ -513,6 +721,7 @@ void AHorrorCharacter::ApplySurvivorState()
 	}
 	SetActorEnableCollision(SurvivorState != ESurvivorState::Dragged && !Car);
 	OnRep_Flashlight();
+	UpdateCarried();
 }
 
 // ---------------------------------------------------------------- Tick
@@ -526,6 +735,16 @@ void AHorrorCharacter::Tick(float DeltaSeconds)
 
 	// Фонарик смотрит туда же, куда игрок (у чужих — по реплицированному наклону головы)
 	Flashlight->SetWorldRotation(GetBaseAimRotation());
+
+	if (TorchLight && TorchLight->IsVisible())
+	{
+		const float T = GetWorld()->GetTimeSeconds();
+		const float Flick = 0.8f + 0.15f * FMath::PerlinNoise1D(T * 4.f) + 0.05f * FMath::Sin(T * 23.f);
+		TorchLight->SetIntensity(60.f * Flick);
+		const FVector FlameScale(1.f, 1.f, 0.85f + 0.3f * Flick);
+		if (TorchFlameFP) TorchFlameFP->SetRelativeScale3D(FVector(0.07f, 0.07f, 0.12f) * FlameScale);
+		if (TorchFlameTP) TorchFlameTP->SetRelativeScale3D(FVector(0.12f, 0.12f, 0.2f) * FlameScale);
+	}
 
 	if (IsLocallyControlled())
 	{
@@ -647,5 +866,7 @@ void AHorrorCharacter::UpdateScreenEffects(float DeltaSeconds)
 	PP.FilmGrainIntensity = 0.15f + 0.85f * FMath::Max(HallucinationAlpha, CaptureFx);
 
 	const float Breathing = FMath::Sin(Time * 1.3f) * 6.f * HallucinationAlpha * HallucinationAlpha;
-	Camera->SetFieldOfView(80.f + Breathing);
+	Camera->SetFieldOfView(FHorrorSettings::Get().FieldOfView + Breathing);
+	PP.bOverride_AutoExposureBias = true;
+	PP.AutoExposureBias = FHorrorSettings::Get().Brightness;
 }

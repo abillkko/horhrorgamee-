@@ -67,6 +67,10 @@ public:
 	/** Ввод водителя: X — руль, Y — газ (-1..1). Задаёт сам водитель у себя. */
 	void SetDriverInput(const FVector2D& Input) { DriverInput = Input; }
 
+	/** Сервер: мотор заглох (кончился бензин у посёлка). */
+	void KillEngine();
+	bool IsEngineDead() const { return bEngineDead; }
+
 	UPROPERTY(EditAnywhere, Category = "Car")
 	TSoftObjectPtr<UStaticMesh> CarMesh;
 
@@ -115,6 +119,12 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_Move)
 	FCarMoveState Move;
+
+	UPROPERTY(ReplicatedUsing = OnRep_EngineDead)
+	bool bEngineDead = false;
+
+	UFUNCTION()
+	void OnRep_EngineDead();
 
 	/** Кто на каком месте (0 — водитель). Всегда NumSeats элементов. */
 	UPROPERTY(Replicated)

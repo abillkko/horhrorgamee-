@@ -35,13 +35,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Survival")
 	float GetHallucinationAlpha() const { return 1.f - Sanity / 100.f; }
 
-	/** Источник тепла рядом (костёр, машина, дом). Пока задаётся вручную. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Survival")
+	/** Рядом тепло: бочка с огнём, натопленная хижина, факел. Считает сервер. */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Survival")
 	bool bNearHeat = false;
 
-	/** Холод в секунду на улице. */
+	/** Холод в секунду на улице (≈ 6–7 минут от тепла до сильного мороза). */
 	UPROPERTY(EditAnywhere, Category = "Survival|Cold")
-	float ColdGainPerSecond = 0.6f;
+	float ColdGainPerSecond = 0.25f;
 
 	/** Сколько холода уходит в секунду у тепла. */
 	UPROPERTY(EditAnywhere, Category = "Survival|Cold")
