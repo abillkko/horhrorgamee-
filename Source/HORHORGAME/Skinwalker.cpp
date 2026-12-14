@@ -34,7 +34,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogSkinwalker, Log, All);
 namespace
 {
 	constexpr float CapsuleHalfHeight = 120.f;
-	constexpr float MapHalfSize = 16000.f; // дальше — горы по краю карты
+	constexpr float SkinwalkerMapHalfSize = 16000.f; // дальше — горы по краю карты
 	constexpr float TransformFxTime = 0.9f;
 }
 
@@ -1249,8 +1249,8 @@ FVector ASkinwalker::KeepOutOfCabin(const FVector& Point) const
 FVector ASkinwalker::ClampToMap(const FVector& Point) const
 {
 	return FVector(
-		FMath::Clamp(Point.X, -MapHalfSize, MapHalfSize),
-		FMath::Clamp(Point.Y, -MapHalfSize, MapHalfSize),
+		FMath::Clamp(Point.X, -SkinwalkerMapHalfSize, SkinwalkerMapHalfSize),
+		FMath::Clamp(Point.Y, -SkinwalkerMapHalfSize, SkinwalkerMapHalfSize),
 		Point.Z);
 }
 

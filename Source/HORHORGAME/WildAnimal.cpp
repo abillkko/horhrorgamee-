@@ -14,7 +14,7 @@
 
 namespace
 {
-	constexpr float MapHalfSize = 15000.f;
+	constexpr float AnimalMapHalfSize = 15000.f;
 }
 
 AWildAnimal::AWildAnimal()
@@ -285,5 +285,5 @@ void AWildAnimal::StopMoving()
 
 FVector AWildAnimal::ClampToMap(const FVector& Point) const
 {
-	return FVector(FMath::Clamp(Point.X, -MapHalfSize, MapHalfSize), FMath::Clamp(Point.Y, -MapHalfSize, MapHalfSize), Point.Z);
+	return FVector(FMath::Clamp(Point.X, -AnimalMapHalfSize, AnimalMapHalfSize), FMath::Clamp(Point.Y, -AnimalMapHalfSize, AnimalMapHalfSize), Point.Z);
 }
