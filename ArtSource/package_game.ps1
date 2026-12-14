@@ -4,6 +4,9 @@ param([string]$Config = 'Shipping')
 $Root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $UAT = "$env:USERPROFILE\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat"
 $Out = Join-Path $Root 'Build'
+# UAT logs inside the project: on some PCs copying the staging manifest out of AppData\Roaming fails
+$env:uebp_LogFolder = Join-Path $Root 'Saved\UATLogs'
+New-Item -ItemType Directory -Force $env:uebp_LogFolder | Out-Null
 # Start clean so files from another config (Development exe, test saves) do not end up in the zip
 $OldGame = Join-Path $Out 'Windows'
 if (Test-Path $OldGame) { Remove-Item $OldGame -Recurse -Force }
