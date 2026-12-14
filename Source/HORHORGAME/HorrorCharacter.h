@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
 #include "InputActionValue.h"
+#include "HumanRig.h"
 #include "HorrorCharacter.generated.h"
 
 class AHorrorCar;
@@ -109,12 +110,24 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Horror")
 	TObjectPtr<UCameraComponent> Camera;
 
-	/** Тело, которое видят другие (себя игрок не видит). */
+	/** Тело, которое видят другие (себя игрок не видит): узел, на нём части SM_Player_* с суставами. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Horror")
-	TObjectPtr<UStaticMeshComponent> Body;
+	TObjectPtr<USceneComponent> Body;
 
+	/** Запасная цельная модель, если частей тела нет. */
 	UPROPERTY(EditAnywhere, Category = "Horror")
 	TSoftObjectPtr<UStaticMesh> BodyMesh;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<USceneComponent>> BodyParts;
+
+	FHumanAnim BodyAnim;
+
+	/** Собрать тело (на сервере без экрана — не нужно). */
+	void BuildBody();
+
+	/** Поза тела: шаг, бег, взгляд, факел, полено, оглушён, тащат. */
+	void UpdateBodyAnimation(float DeltaSeconds);
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Horror")
 	TObjectPtr<USpotLightComponent> Flashlight;
@@ -153,6 +166,14 @@ private:
 	void UpdateScreenEffects(float DeltaSeconds);
 	void UpdateColor();
 	void UpdateVoice();
+
+	/** Шаги: снег снаружи, доски в хижине. */
+	void UpdateFootsteps(float DeltaSeconds);
+
+	/** Ветер вокруг своего игрока: в хижине и машине — глуше. */
+	void UpdateWind(float DeltaSeconds);
+
+	class ACabin* FindCabin() const;
 	void ApplySurvivorState();
 
 	UFUNCTION(Server, Reliable)
@@ -248,6 +269,13 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<USoundAttenuation> VoiceAttenuation;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UAudioComponent> WindAudio;
+
+	float StepDistance = 0.f;
+	float WindLevel = -1.f;
+	float WindCutoff = 20000.f;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInputMappingContext> MappingContext;

@@ -603,4 +603,5 @@ def main():
     print("HORHOR_ASSETS_OK", [o.name for o in objects], counts)
 
 
-main()
+if __name__ == "__main__":
+    main()

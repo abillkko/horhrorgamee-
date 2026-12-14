@@ -9,7 +9,9 @@
 #include "Skinwalker.h"
 #include "StoryActors.h"
 #include "SurvivalComponent.h"
+#include "HorrorGameState.h"
 #include "Camera/CameraComponent.h"
+#include "Components/AudioComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
@@ -44,12 +46,9 @@ AHorrorCharacter::AHorrorCharacter()
 	Camera->bUsePawnControlRotation = true;
 	Camera->SetFieldOfView(80.f);
 
-	Body = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Body"));
+	Body = CreateDefaultSubobject<USceneComponent>(TEXT("BodyRoot"));
 	Body->SetupAttachment(GetCapsuleComponent());
 	Body->SetRelativeLocation(FVector(0.f, 0.f, -90.f));
-	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Body->SetOwnerNoSee(true);
-	Body->SetCanEverAffectNavigation(false);
 	// Модель грузится в BeginPlay: жёсткая ссылка из конструктора не дала бы скрипту карты пересоздавать её
 	BodyMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Environment/Meshes/SM_Player.SM_Player")));
 
@@ -87,10 +86,7 @@ void AHorrorCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 void AHorrorCharacter::BeginPlay()
 {
 	Super::BeginPlay();
-	if (UStaticMesh* LoadedBody = BodyMesh.LoadSynchronous())
-	{
-		Body->SetStaticMesh(LoadedBody);
-	}
+	BuildBody();
 
 	// Полено и факел: у себя — перед камерой, у других — в руках тела
 	if (GetNetMode() != NM_DedicatedServer)
@@ -125,6 +121,16 @@ void AHorrorCharacter::BeginPlay()
 		HeldTorchTP = Pivot(GetCapsuleComponent(), FVector(30.f, 26.f, 10.f), false);
 		Part(HeldTorchTP, EArtShape::Cylinder, FVector::ZeroVector, FVector(5.f, 5.f, 60.f), FRotator(-15.f, 0.f, 0.f), StickColor, EArtMat::Bark, false);
 		TorchFlameTP = Part(HeldTorchTP, EArtShape::Sphere, FVector(8.f, 0.f, 31.f), FVector(12.f, 12.f, 20.f), FRotator::ZeroRotator, Flame, EArtMat::Glow, false);
+		if (BodyAnim.IsBuilt())
+		{
+			// У тела с суставами факел — в правой руке, полено — на уровне кистей
+			if (USceneComponent* Hand = BodyAnim.Rig.Get(BodyAnim.Fore[1]))
+			{
+				HeldTorchTP->AttachToComponent(Hand, FAttachmentTransformRules::KeepRelativeTransform);
+				HeldTorchTP->SetRelativeLocationAndRotation(FVector(17.f, 1.f, -29.f), FRotator(-86.f, 0.f, 0.f));
+			}
+			HeldLogTP->SetRelativeLocation(FVector(45.f, 0.f, 25.f));
+		}
 
 		TorchLight = NewObject<UPointLightComponent>(this, TEXT("TorchLight"));
 		TorchLight->SetupAttachment(GetCapsuleComponent());
@@ -705,7 +711,7 @@ void AHorrorCharacter::ApplySurvivorState()
 	bUseControllerRotationYaw = !Car;
 	if (Body)
 	{
-		Body->SetVisibility(!Car);
+		Body->SetVisibility(!Car, true);
 	}
 	if (SurvivorState == ESurvivorState::Alive && !Car)
 	{
@@ -732,6 +738,8 @@ void AHorrorCharacter::Tick(float DeltaSeconds)
 	UpdateSpeed();
 	UpdateColor();
 	UpdateVoice();
+	UpdateFootsteps(DeltaSeconds);
+	UpdateBodyAnimation(DeltaSeconds);
 
 	// Фонарик смотрит туда же, куда игрок (у чужих — по реплицированному наклону головы)
 	Flashlight->SetWorldRotation(GetBaseAimRotation());
@@ -749,6 +757,7 @@ void AHorrorCharacter::Tick(float DeltaSeconds)
 	if (IsLocallyControlled())
 	{
 		UpdateScreenEffects(DeltaSeconds);
+		UpdateWind(DeltaSeconds);
 
 		// Тест: -AutoDrive — водитель сам жмёт газ
 		static const bool bAutoDrive = FParse::Param(FCommandLine::Get(), TEXT("AutoDrive"));
@@ -777,6 +786,122 @@ void AHorrorCharacter::Tick(float DeltaSeconds)
 	}
 }
 
+void AHorrorCharacter::BuildBody()
+{
+	if (GetNetMode() == NM_DedicatedServer || BodyAnim.IsBuilt())
+	{
+		return;
+	}
+	if (HorrorRig::Build(this, Body, MakeArrayView(RigLayout::Player), BodyAnim.Rig, BodyParts))
+	{
+		BodyAnim.Bind();
+	}
+	else if (UStaticMesh* Whole = BodyMesh.LoadSynchronous())
+	{
+		// Частей нет — старая цельная модель, без анимации
+		UStaticMeshComponent* WholeComp = HorrorArt::AddMesh(this, Body, Whole, FVector::ZeroVector, FRotator::ZeroRotator, false, &BodyParts);
+		WholeComp->SetCastShadow(true);
+		BodyAnim.Rig.Meshes.Add(WholeComp);
+	}
+	for (UStaticMeshComponent* Part : BodyAnim.Rig.Meshes)
+	{
+		Part->SetOwnerNoSee(true);
+	}
+	AppliedColor = INDEX_NONE;
+	ParkaMaterial = nullptr;
+	Body->SetVisibility(!Car, true);
+}
+
+void AHorrorCharacter::UpdateBodyAnimation(float DeltaSeconds)
+{
+	if (!BodyAnim.IsBuilt() || Car)
+	{
+		return;
+	}
+	// Своё тело игрок не видит — но тень от него есть, так что анимируем всегда
+	FHumanPoseInput In;
+	In.Speed = GetVelocity().Size2D();
+	In.AimPitch = FRotator::NormalizeAxis(GetBaseAimRotation().Pitch);
+	In.bHoldTorch = bHasTorch;
+	In.bCarry = bCarryingLog;
+	In.bLying = SurvivorState == ESurvivorState::Stunned;
+	In.bDragged = SurvivorState == ESurvivorState::Dragged;
+	In.bInAir = GetCharacterMovement()->IsFalling() && SurvivorState == ESurvivorState::Alive;
+	BodyAnim.Animate(In, DeltaSeconds);
+}
+
+ACabin* AHorrorCharacter::FindCabin() const
+{
+	for (TActorIterator<ACabin> It(GetWorld()); It; ++It)
+	{
+		return *It;
+	}
+	return nullptr;
+}
+
+void AHorrorCharacter::UpdateFootsteps(float DeltaSeconds)
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+	const UCharacterMovementComponent* Movement = GetCharacterMovement();
+	if (Car || !IsAlive() || !Movement->IsMovingOnGround())
+	{
+		StepDistance = 0.f;
+		return;
+	}
+	const float Speed = GetVelocity().Size2D();
+	const FVector Feet = GetActorLocation() - FVector(0.f, 0.f, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	const ACabin* Cabin = FindCabin();
+	const bool bWood = Cabin && Cabin->IsInside(GetActorLocation());
+	// Свои шаги тише: слышно, но не мешает слушать лес
+	const float Volume = (IsLocallyControlled() ? 0.3f : 0.55f) * (bSprinting ? 1.25f : 1.f);
+	HorrorArt::TickFootsteps(this, StepDistance, Speed, DeltaSeconds, bSprinting ? 105.f : 78.f,
+		bWood ? ESfx::StepWood : ESfx::StepSnow, Feet, Volume, 1800.f);
+}
+
+void AHorrorCharacter::UpdateWind(float DeltaSeconds)
+{
+	if (!WindAudio)
+	{
+		WindAudio = HorrorArt::StartWind(this);
+		if (!WindAudio)
+		{
+			return;
+		}
+	}
+	// Ночью и у логова ветер злее; в хижине и в машине — глухой гул за стенами
+	float Level = 0.55f;
+	float Cutoff = 20000.f;
+	if (const AHorrorGameState* Story = GetWorld()->GetGameState<AHorrorGameState>())
+	{
+		if (Story->Stage >= EStoryStage::Night && Story->Stage <= EStoryStage::Lair)
+		{
+			Level = 0.75f;
+		}
+		else if (Story->Stage == EStoryStage::Victory)
+		{
+			Level = 0.3f; // рассвет — стихло
+		}
+	}
+	const ACabin* Cabin = FindCabin();
+	if (Car)
+	{
+		Level *= 0.35f;
+		Cutoff = 700.f;
+	}
+	else if (Cabin && Cabin->IsInside(GetActorLocation()))
+	{
+		Level *= 0.45f;
+		Cutoff = 900.f;
+	}
+	WindLevel = WindLevel < 0.f ? Level : FMath::FInterpTo(WindLevel, Level, DeltaSeconds, 2.f);
+	WindCutoff = FMath::Exp(FMath::FInterpTo(FMath::Loge(WindCutoff), FMath::Loge(Cutoff), DeltaSeconds, 3.f));
+	WindAudio->SetVolumeMultiplier(WindLevel);
+	WindAudio->SetLowPassFilterFrequency(WindCutoff);
+}
+
 void AHorrorCharacter::UpdateSpeed()
 {
 	const float Base = bSprinting ? SprintSpeed : WalkSpeed;
@@ -793,8 +918,7 @@ void AHorrorCharacter::UpdateColor()
 	}
 	if (!ParkaMaterial)
 	{
-		int32 Slot = Body->GetMaterialIndex(TEXT("MI_Parka"));
-		ParkaMaterial = Body->CreateDynamicMaterialInstance(Slot == INDEX_NONE ? 0 : Slot);
+		ParkaMaterial = HorrorRig::MakeSlotMaterial(this, BodyAnim.Rig, TEXT("MI_Parka"));
 	}
 	if (ParkaMaterial)
 	{
@@ -828,7 +952,8 @@ void AHorrorCharacter::UpdateVoice()
 	Att.AttenuationShapeExtents = FVector(250.f, 0.f, 0.f);
 	Att.FalloffDistance = FMath::Max(VoiceRange - 250.f, 100.f);
 	Talker->Settings.AttenuationSettings = VoiceAttenuation;
-	Talker->Settings.ComponentToAttachTo = Body;
+	USceneComponent* HeadComp = BodyAnim.HeadComponent();
+	Talker->Settings.ComponentToAttachTo = HeadComp ? HeadComp : Body.Get();
 }
 
 void AHorrorCharacter::UpdateScreenEffects(float DeltaSeconds)

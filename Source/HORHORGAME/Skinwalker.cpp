@@ -55,16 +55,14 @@ ASkinwalker::ASkinwalker()
 
 	auto MakeBody = [this](const TCHAR* Name)
 	{
-		UStaticMeshComponent* Comp = CreateDefaultSubobject<UStaticMeshComponent>(Name);
+		USceneComponent* Comp = CreateDefaultSubobject<USceneComponent>(Name);
 		Comp->SetupAttachment(GetCapsuleComponent());
 		Comp->SetRelativeLocation(FVector(0.f, 0.f, -CapsuleHalfHeight));
-		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		Comp->SetCanEverAffectNavigation(false);
 		return Comp;
 	};
-	MonsterBody = MakeBody(TEXT("MonsterBody"));
-	DisguiseBody = MakeBody(TEXT("DisguiseBody"));
-	DisguiseBody->SetVisibility(false);
+	MonsterBody = MakeBody(TEXT("MonsterRoot"));
+	DisguiseBody = MakeBody(TEXT("DisguiseRoot"));
+	DisguiseBody->SetVisibility(false, true);
 	// Модели грузятся в BeginPlay (см. HorrorCharacter)
 	MonsterMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Environment/Meshes/SM_Skinwalker.SM_Skinwalker")));
 	DisguiseMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Environment/Meshes/SM_Player.SM_Player")));
@@ -107,8 +105,7 @@ void ASkinwalker::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
 void ASkinwalker::BeginPlay()
 {
 	Super::BeginPlay();
-	MonsterBody->SetStaticMesh(MonsterMesh.LoadSynchronous());
-	DisguiseBody->SetStaticMesh(DisguiseMesh.LoadSynchronous());
+	BuildBodies();
 	TwitchTimer = FMath::FRandRange(4.f, 9.f);
 	if (HasAuthority())
 	{
@@ -118,10 +115,35 @@ void ASkinwalker::BeginPlay()
 		NextMimicTime = Now + (bTest ? 6.f : 30.f);
 		NextAnimalTime = Now + FMath::FRandRange(25.f, 45.f);
 		NextKnockTime = Now + 20.f;
+		NextWailTime = Now + FMath::FRandRange(30.f, 50.f);
 		UE_LOG(LogSkinwalker, Display, TEXT("Skinwalker spawned at %s, hunt in %.0fs"),
 			*GetActorLocation().ToCompactString(), HuntStartDelay);
 	}
 	ApplyAppearance();
+}
+
+void ASkinwalker::BuildBodies()
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+	auto Make = [this](USceneComponent* Root, TArrayView<const FRigJointDesc> Layout, FHumanAnim& Anim, TSoftObjectPtr<UStaticMesh>& Whole)
+	{
+		if (HorrorRig::Build(this, Root, Layout, Anim.Rig, BodyParts))
+		{
+			Anim.Bind();
+		}
+		else if (UStaticMesh* Mesh = Whole.LoadSynchronous())
+		{
+			UStaticMeshComponent* Comp = HorrorArt::AddMesh(this, Root, Mesh, FVector::ZeroVector, FRotator::ZeroRotator, false, &BodyParts);
+			Comp->SetCastShadow(true);
+			Anim.Rig.Meshes.Add(Comp);
+		}
+	};
+	Make(MonsterBody, MakeArrayView(RigLayout::Skinwalker), MonsterAnim, MonsterMesh);
+	Make(DisguiseBody, MakeArrayView(RigLayout::Player), DisguiseAnim, DisguiseMesh);
+	DisguiseBody->SetVisibility(false, true);
 }
 
 void ASkinwalker::AllowHuntAfter(float Seconds)
@@ -192,16 +214,15 @@ void ASkinwalker::ApplyAppearance()
 	{
 		RebuildAnimal();
 	}
-	MonsterBody->SetVisibility(!bDisguised && !bAnimal);
-	DisguiseBody->SetVisibility(bDisguised);
+	MonsterBody->SetVisibility(!bDisguised && !bAnimal, true);
+	DisguiseBody->SetVisibility(bDisguised, true);
 	AnimalRoot->SetVisibility(bAnimal, true);
 	Flashlight->SetVisibility(bDisguised);
 	if (bDisguised)
 	{
 		if (!DisguiseMaterial)
 		{
-			const int32 Slot = DisguiseBody->GetMaterialIndex(TEXT("MI_Parka"));
-			DisguiseMaterial = DisguiseBody->CreateDynamicMaterialInstance(Slot == INDEX_NONE ? 0 : Slot);
+			DisguiseMaterial = HorrorRig::MakeSlotMaterial(this, DisguiseAnim.Rig, TEXT("MI_Parka"));
 		}
 		if (DisguiseMaterial)
 		{
@@ -242,8 +263,8 @@ void ASkinwalker::UpdateVisuals(float DeltaSeconds)
 		bFxActive = true;
 		const float Grow = bFxIntoAnimal ? 1.f - FxT : FxT;
 		const float Shake = (1.f - FMath::Abs(FxT * 2.f - 1.f)) * 18.f;
-		MonsterBody->SetVisibility(true);
-		DisguiseBody->SetVisibility(false);
+		MonsterBody->SetVisibility(true, true);
+		DisguiseBody->SetVisibility(false, true);
 		MonsterBody->SetRelativeScale3D(FVector(FMath::Lerp(0.3f, 1.f, Grow), FMath::Lerp(0.3f, 1.f, Grow), FMath::Lerp(0.15f, 1.f, Grow)));
 		MonsterBody->SetRelativeRotation(FRotator(FMath::FRandRange(-Shake, Shake), FMath::FRandRange(-Shake, Shake), FMath::FRandRange(-Shake, Shake)));
 		AnimalRoot->SetVisibility(BuiltAnimal != EAnimalKind::None, true);
@@ -263,33 +284,89 @@ void ASkinwalker::UpdateVisuals(float DeltaSeconds)
 		// Горит, корчится и уходит под снег
 		const float T = Time - DeathStart;
 		const float Shake = FMath::Max(0.f, 25.f - T * 4.f);
-		MonsterBody->SetVisibility(true);
+		MonsterBody->SetVisibility(true, true);
+		FHumanPoseInput Pose;
+		Pose.bMonster = true;
+		Pose.Rage = 1.f;
+		Pose.JawOpen = 1.f;
+		MonsterAnim.Animate(Pose, DeltaSeconds);
 		MonsterBody->SetRelativeLocationAndRotation(FVector(0.f, 0.f, -CapsuleHalfHeight - T * T * 6.f),
 			FRotator(FMath::FRandRange(-Shake, Shake) - FMath::Min(T * 15.f, 70.f), FMath::FRandRange(-Shake, Shake), FMath::FRandRange(-Shake, Shake)));
 		BurnLight->SetIntensity(150.f * (0.7f + 0.3f * FMath::PerlinNoise1D(Time * 6.f)) * FMath::Max(0.f, 1.f - T / 6.f));
 		return;
 	}
 
+	// Шаги: копыта чудовища, человеческие в чужой куртке, звериные в шкуре зверя
+	{
+		const FVector Feet = GetActorLocation() - FVector(0.f, 0.f, CapsuleHalfHeight);
+		if (State == ESkinwalkerState::Disguised)
+		{
+			HorrorArt::TickFootsteps(this, StepDistance, Speed, DeltaSeconds, 80.f, ESfx::StepSnow, Feet, 0.55f, 1800.f);
+		}
+		else if (State == ESkinwalkerState::AnimalForm && BuiltAnimal != EAnimalKind::None)
+		{
+			const bool bBig = BuiltAnimal == EAnimalKind::Elk || BuiltAnimal == EAnimalKind::Deer;
+			HorrorArt::TickFootsteps(this, StepDistance, Speed, DeltaSeconds, FMath::Max(AnimalRig.StrideLength * 0.5f, 30.f),
+				HorrorArt::AnimalStepSfx(BuiltAnimal), Feet, bBig ? 0.8f : 0.5f, 2000.f, bBig ? 1.1f : 1.2f);
+		}
+		else
+		{
+			HorrorArt::TickFootsteps(this, StepDistance, Speed, DeltaSeconds, 150.f, ESfx::StepHoof, Feet, 1.f, 2800.f, 0.8f);
+		}
+	}
+
+	// Ярость и раскрытая пасть: в атаке, когда тащит жертву
+	const bool bAttack = State == ESkinwalkerState::Hunting || State == ESkinwalkerState::Dragging;
+	RageLevel = FMath::FInterpTo(RageLevel, State == ESkinwalkerState::Hunting ? 1.f : 0.f, DeltaSeconds, 3.f);
+	const float JawWant = bAttack ? 0.35f + 0.65f * FMath::Max(0.f, FMath::Sin(Time * 11.f)) : 0.05f;
+	JawLevel = FMath::FInterpTo(JawLevel, JawWant, DeltaSeconds, 12.f);
+
 	if (MonsterBody->IsVisible())
 	{
-		// На бегу наклоняется вперёд и дёргается из стороны в сторону
-		const float Lean = FMath::GetMappedRangeValueClamped(FVector2D(0.f, HuntSpeed), FVector2D(0.f, 22.f), Speed);
-		const float Bob = FMath::Abs(FMath::Sin(Time * 8.f)) * FMath::Min(Speed, HuntSpeed) * 0.015f;
-		MonsterBody->SetRelativeLocationAndRotation(
-			FVector(0.f, 0.f, -CapsuleHalfHeight + Bob),
-			FRotator(-Lean, 0.f, FMath::Sin(Time * 8.f) * Speed * 0.006f));
+		if (MonsterAnim.IsBuilt())
+		{
+			FHumanPoseInput Pose;
+			Pose.bMonster = true;
+			Pose.Speed = Speed;
+			Pose.Rage = RageLevel;
+			Pose.JawOpen = JawLevel;
+			Pose.bDragVictim = State == ESkinwalkerState::Dragging;
+			Pose.bInAir = GetCharacterMovement()->IsFalling();
+			MonsterAnim.Animate(Pose, DeltaSeconds);
+			MonsterBody->SetRelativeLocationAndRotation(FVector(0.f, 0.f, -CapsuleHalfHeight), FRotator::ZeroRotator);
+		}
+		else
+		{
+			// Цельная модель: на бегу наклоняется вперёд и дёргается из стороны в сторону
+			const float Lean = FMath::GetMappedRangeValueClamped(FVector2D(0.f, HuntSpeed), FVector2D(0.f, 22.f), Speed);
+			const float Bob = FMath::Abs(FMath::Sin(Time * 8.f)) * FMath::Min(Speed, HuntSpeed) * 0.015f;
+			MonsterBody->SetRelativeLocationAndRotation(
+				FVector(0.f, 0.f, -CapsuleHalfHeight + Bob),
+				FRotator(-Lean, 0.f, FMath::Sin(Time * 8.f) * Speed * 0.006f));
+		}
 	}
 
 	if (DisguiseBody->IsVisible())
 	{
-		// Почти как человек: но иногда голова-тело резко заваливается набок
+		// Почти как человек: но иногда голова резко заваливается набок
 		TwitchTimer -= DeltaSeconds;
-		const float Roll = TwitchTimer < 0.3f ? 22.f : 0.f;
+		const bool bTwitch = TwitchTimer < 0.3f;
 		if (TwitchTimer <= 0.f)
 		{
 			TwitchTimer = FMath::FRandRange(5.f, 11.f);
 		}
-		DisguiseBody->SetRelativeRotation(FRotator(0.f, 0.f, Roll));
+		if (DisguiseAnim.IsBuilt())
+		{
+			FHumanPoseInput Pose;
+			Pose.Speed = Speed;
+			Pose.Twitch = bTwitch ? 1.f : 0.f;
+			Pose.bInAir = GetCharacterMovement()->IsFalling();
+			DisguiseAnim.Animate(Pose, DeltaSeconds);
+		}
+		else
+		{
+			DisguiseBody->SetRelativeRotation(FRotator(0.f, 0.f, bTwitch ? 22.f : 0.f));
+		}
 
 		FlickerTimer -= DeltaSeconds;
 		Flashlight->SetVisibility(FlickerTimer > 0.15f);
@@ -383,6 +460,7 @@ void ASkinwalker::Think()
 		StopMoving();
 		return;
 	}
+	UpdateSounds(Prey, Now);
 
 	// Огонь: с факелом рядом он не нападает и бросает добычу
 	const bool bAttacking = State == ESkinwalkerState::Hunting || State == ESkinwalkerState::Dragging;
@@ -639,9 +717,45 @@ void ASkinwalker::SetState(ESkinwalkerState NewState)
 		UE_LOG(LogSkinwalker, Display, TEXT("Skinwalker: %s -> %s"),
 			*UEnum::GetValueAsString(State), *UEnum::GetValueAsString(NewState));
 	}
+	// Бросился на жертву — визг (из звериной шкуры он кричит сам, в LeaveAnimalForm)
+	if (NewState == ESkinwalkerState::Hunting && State != ESkinwalkerState::Hunting && State != ESkinwalkerState::AnimalForm)
+	{
+		if (AHorrorGameState* Story = GetStory())
+		{
+			Story->MulticastSfx(ESfx::Scream, GetActorLocation(), false, 1.3f, 6000.f);
+		}
+		NextGrowlTime = GetWorld()->GetTimeSeconds() + 3.f;
+	}
 	State = NewState;
 	StateTime = 0.f;
 	ApplyAppearance();
+}
+
+void ASkinwalker::UpdateSounds(const TArray<AHorrorCharacter*>& Prey, float Now)
+{
+	AHorrorGameState* Story = GetStory();
+	if (!Story)
+	{
+		return;
+	}
+	float Nearest = TNumericLimits<float>::Max();
+	for (const AHorrorCharacter* P : Prey)
+	{
+		Nearest = FMath::Min(Nearest, GetDistanceTo(P));
+	}
+	// Гонится или тащит — хрипит и щёлкает горлом совсем рядом
+	if ((State == ESkinwalkerState::Hunting || State == ESkinwalkerState::Dragging) && Now >= NextGrowlTime && Nearest < 2000.f)
+	{
+		Story->MulticastSfx(ESfx::Growl, GetActorLocation(), false, 1.1f, 2600.f);
+		NextGrowlTime = Now + FMath::FRandRange(2.5f, 4.5f);
+	}
+	// Ночью из темноты доносится плач — будто кто-то зовёт на помощь
+	const bool bDark = Story->Stage >= EStoryStage::FindCabin && Story->Stage <= EStoryStage::Lair;
+	if (bDark && State == ESkinwalkerState::Stalking && Now >= NextWailTime && Nearest > 2500.f)
+	{
+		Story->MulticastSfx(ESfx::Wail, GetActorLocation(), false, 1.3f, 15000.f);
+		NextWailTime = Now + FMath::FRandRange(40.f, 80.f);
+	}
 }
 
 EAnimalKind ASkinwalker::PickAnimal() const
@@ -1252,6 +1366,10 @@ void ASkinwalker::MulticastMimic_Implementation(AHorrorPlayerState* Who, int32 C
 	constexpr float Pitch = 0.97f; // чуть ниже — почти незаметно, но не по себе
 	USoundWave* Sound = AHorrorPlayerState::MakeSound(this, *Clip);
 	USceneComponent* Mouth = DisguiseBody->IsVisible() ? DisguiseBody.Get() : (AnimalRoot->IsVisible() ? AnimalRoot.Get() : MonsterBody.Get());
+	if (DisguiseBody->IsVisible() && DisguiseAnim.HeadComponent())
+	{
+		Mouth = DisguiseAnim.HeadComponent(); // чужой голос звучит из головы
+	}
 	UAudioComponent* Audio = UGameplayStatics::SpawnSoundAttached(Sound, Mouth, NAME_None, FVector(0.f, 0.f, 160.f),
 		EAttachLocation::KeepRelativeOffset, true, 1.2f, Pitch, 0.f, MimicAttenuation);
 	if (Audio)

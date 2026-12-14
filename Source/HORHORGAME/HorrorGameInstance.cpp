@@ -1,6 +1,8 @@
 #include "HorrorGameInstance.h"
 
+#include "HorrorArt.h"
 #include "Engine/Engine.h"
+#include "Misc/Paths.h"
 #include "Engine/World.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -12,6 +14,11 @@ void UHorrorGameInstance::Init()
 	{
 		GEngine->OnNetworkFailure().AddUObject(this, &UHorrorGameInstance::OnNetworkFailure);
 		GEngine->OnTravelFailure().AddUObject(this, &UHorrorGameInstance::OnTravelFailure);
+	}
+	// -DumpSfx: все звуки игры в Saved/SfxPreview/*.wav
+	if (FParse::Param(FCommandLine::Get(), TEXT("DumpSfx")))
+	{
+		HorrorArt::DumpSfx(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SfxPreview")));
 	}
 }
 

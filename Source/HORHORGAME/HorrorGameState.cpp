@@ -144,7 +144,9 @@ void AHorrorGameState::MulticastSubtitle_Implementation(const FString& Speaker, 
 
 void AHorrorGameState::MulticastSfx_Implementation(ESfx Sfx, FVector_NetQuantize Location, bool b2D, float Volume, float Range)
 {
-	HorrorArt::PlaySfx(this, Sfx, Location, b2D, Volume, Range);
+	// Вариант звука — от места: у всех игроков прозвучит один и тот же крик
+	const int32 Variant = FMath::Abs(FMath::RoundToInt(Location.X) / 7 + FMath::RoundToInt(Location.Y) / 13);
+	HorrorArt::PlaySfx(this, Sfx, Location, b2D, Volume, Range, 1.f, Variant);
 }
 
 void AHorrorGameState::Tick(float DeltaSeconds)

@@ -116,6 +116,10 @@ void AWildAnimal::Tick(float DeltaSeconds)
 	if (GetNetMode() != NM_DedicatedServer)
 	{
 		HorrorArt::AnimateAnimal(Rig, GetVelocity().Size2D(), DeltaSeconds, bGrazing);
+		const bool bBig = Kind == EAnimalKind::Elk || Kind == EAnimalKind::Deer;
+		const FVector Feet = GetActorLocation() - FVector(0.f, 0.f, HorrorArt::AnimalCapsuleHalfHeight(Kind));
+		HorrorArt::TickFootsteps(this, StepDistance, GetVelocity().Size2D(), DeltaSeconds, FMath::Max(Rig.StrideLength * 0.5f, 30.f),
+			HorrorArt::AnimalStepSfx(Kind), Feet, bBig ? 0.7f : 0.4f, bBig ? 1800.f : 1200.f, Kind == EAnimalKind::Elk ? 0.85f : 1.15f);
 	}
 	if (!HasAuthority())
 	{

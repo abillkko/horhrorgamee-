@@ -1,0 +1,147 @@
+{
+ "mesh_materials": {
+  "SM_Player_Hips": [
+   "MI_Parka",
+   "MI_Plain"
+  ],
+  "SM_Player_Chest": [
+   "MI_Parka",
+   "MI_Plain"
+  ],
+  "SM_Player_Head": [
+   "MI_Plain",
+   "MI_Parka"
+  ],
+  "SM_Player_UpperArm": [
+   "MI_Parka"
+  ],
+  "SM_Player_LowerArm": [
+   "MI_Parka",
+   "MI_Plain"
+  ],
+  "SM_Player_Thigh": [
+   "MI_Plain"
+  ],
+  "SM_Player_Shin": [
+   "MI_Plain"
+  ],
+  "SM_Skinwalker_Hips": [
+   "MI_Skin",
+   "MI_Bone"
+  ],
+  "SM_Skinwalker_Chest": [
+   "MI_Skin",
+   "MI_Bone"
+  ],
+  "SM_Skinwalker_Head": [
+   "MI_Skin",
+   "MI_Bone",
+   "MI_Plain",
+   "MI_Glow"
+  ],
+  "SM_Skinwalker_Jaw": [
+   "MI_Bone"
+  ],
+  "SM_Skinwalker_UpperArm": [
+   "MI_Skin"
+  ],
+  "SM_Skinwalker_LowerArm": [
+   "MI_Bone",
+   "MI_Skin"
+  ],
+  "SM_Skinwalker_Thigh": [
+   "MI_Skin"
+  ],
+  "SM_Skinwalker_Shin": [
+   "MI_Bone",
+   "MI_Skin"
+  ],
+  "SM_Skinwalker_Foot": [
+   "MI_Bone",
+   "MI_Skin"
+  ],
+  "SM_Deer_Body": [
+   "MI_Plain"
+  ],
+  "SM_Deer_Head": [
+   "MI_Plain",
+   "MI_Bone"
+  ],
+  "SM_Deer_LegF": [
+   "MI_Plain",
+   "MI_Bone"
+  ],
+  "SM_Deer_LegB": [
+   "MI_Plain",
+   "MI_Bone"
+  ],
+  "SM_Elk_Body": [
+   "MI_Plain"
+  ],
+  "SM_Elk_Head": [
+   "MI_Plain",
+   "MI_Bone"
+  ],
+  "SM_Elk_LegF": [
+   "MI_Plain",
+   "MI_Bone"
+  ],
+  "SM_Elk_LegB": [
+   "MI_Plain",
+   "MI_Bone"
+  ],
+  "SM_Wolf_Body": [
+   "MI_Plain"
+  ],
+  "SM_Wolf_Head": [
+   "MI_Plain"
+  ],
+  "SM_Wolf_LegF": [
+   "MI_Plain"
+  ],
+  "SM_Wolf_LegB": [
+   "MI_Plain"
+  ],
+  "SM_Fox_Body": [
+   "MI_Plain"
+  ],
+  "SM_Fox_Head": [
+   "MI_Plain"
+  ],
+  "SM_Fox_LegF": [
+   "MI_Plain"
+  ],
+  "SM_Fox_LegB": [
+   "MI_Plain"
+  ],
+  "SM_Rabbit_Body": [
+   "MI_Plain"
+  ],
+  "SM_Rabbit_Head": [
+   "MI_Plain"
+  ],
+  "SM_Rabbit_LegF": [
+   "MI_Plain"
+  ],
+  "SM_Rabbit_LegB": [
+   "MI_Plain"
+  ]
+ },
+ "materials": {
+  "MI_Terrain": "T_Rock",
+  "MI_Road": "T_Road",
+  "MI_Bark": "T_Bark",
+  "MI_Needles": "T_Needles",
+  "MI_Rock": "T_Rock",
+  "MI_Planks": "T_Planks",
+  "MI_Roof": "T_Roof",
+  "MI_Door": "T_Door",
+  "MI_Brick": "T_Brick",
+  "MI_CarPaint": "T_Metal",
+  "MI_Plain": "T_White",
+  "MI_Glow": "T_White",
+  "MI_Parka": "T_White",
+  "MI_Skin": "T_Bark",
+  "MI_Bone": "T_Rock"
+ }
+}

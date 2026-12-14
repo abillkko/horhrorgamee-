@@ -64,4 +64,5 @@ private:
 	float ModeUntil = 0.f;
 	float ThinkTimer = 0.f;
 	float NextHowlTime = 0.f;
+	float StepDistance = 0.f;
 };

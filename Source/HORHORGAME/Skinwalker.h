@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
 #include "HorrorArt.h"
+#include "HumanRig.h"
 #include "Skinwalker.generated.h"
 
 class ACabin;
@@ -141,11 +142,13 @@ public:
 	float MimicRange = 3500.f;
 
 protected:
+	/** Чудовище: узел, на нём части SM_Skinwalker_* с суставами. */
 	UPROPERTY(VisibleAnywhere, Category = "Skinwalker")
-	TObjectPtr<UStaticMeshComponent> MonsterBody;
+	TObjectPtr<USceneComponent> MonsterBody;
 
+	/** Облик забранного игрока: части SM_Player_*. */
 	UPROPERTY(VisibleAnywhere, Category = "Skinwalker")
-	TObjectPtr<UStaticMeshComponent> DisguiseBody;
+	TObjectPtr<USceneComponent> DisguiseBody;
 
 	/** Сюда собирается облик зверя. */
 	UPROPERTY(VisibleAnywhere, Category = "Skinwalker")
@@ -187,6 +190,16 @@ private:
 	TArray<TObjectPtr<USceneComponent>> AnimalParts;
 
 	FAnimalRig AnimalRig;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<USceneComponent>> BodyParts;
+
+	FHumanAnim MonsterAnim;
+	FHumanAnim DisguiseAnim;
+	float RageLevel = 0.f;
+	float JawLevel = 0.f;
+
+	void BuildBodies();
 	EAnimalKind BuiltAnimal = EAnimalKind::None;
 
 	/** Чей голос у него сейчас (забранный игрок). */
@@ -226,6 +239,9 @@ private:
 	void MulticastTransformFx(bool bIntoAnimal);
 
 	TArray<AHorrorCharacter*> GetPrey() const;
+
+	/** Рык на охоте, плач в ночном лесу (сервер, всем клиентам). */
+	void UpdateSounds(const TArray<AHorrorCharacter*>& Prey, float Now);
 	float GetIsolation(const AHorrorCharacter* Player, const TArray<AHorrorCharacter*>& Players) const;
 	AHorrorCharacter* PickTarget(const TArray<AHorrorCharacter*>& Players) const;
 	AHorrorCharacter* NearestReachable(const TArray<AHorrorCharacter*>& Players) const;
@@ -258,6 +274,9 @@ private:
 	float DirectMoveUntil = -10.f;
 	float TwitchTimer = 6.f;
 	float FlickerTimer = 4.f;
+	float NextWailTime = 0.f;
+	float NextGrowlTime = 0.f;
+	float StepDistance = 0.f;
 	bool bRage = false;
 
 	// --- эффекты (локально)

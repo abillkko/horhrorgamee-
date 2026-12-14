@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Sound/SoundWaveProcedural.h"
 #include "HorrorArt.generated.h"
 
 class AActor;
@@ -60,7 +61,40 @@ enum class ESfx : uint8
 	Ignite,     // огонь вспыхнул
 	Howl,       // вой волка
 	Crack,      // треск ветки / полена
-	DeathScream // предсмертный вой
+	DeathScream, // предсмертный вой
+	StepSnow,   // хруст снега под ногой
+	StepWood,   // шаг по доскам
+	StepHoof,   // копыто / тяжёлая когтистая нога
+	StepPaw,    // мягкая лапа
+	Growl,      // рык и щёлканье горлом
+	Wail        // далёкий плач в лесу
+};
+
+/**
+ * Ветер: синтезируется прямо на звуковом потоке, бесконечно и без повторов —
+ * шум с порывами, свист в ветвях, низкий гул. Стерео.
+ */
+UCLASS()
+class UHorrorWindWave : public USoundWaveProcedural
+{
+	GENERATED_BODY()
+
+public:
+	UHorrorWindWave(const FObjectInitializer& ObjectInitializer);
+
+	virtual int32 OnGeneratePCMAudio(TArray<uint8>& OutAudio, int32 NumSamples) override;
+
+private:
+	FRandomStream Rand{ 20261214 };
+	float Gust = 0.5f;
+	float GustTarget = 0.6f;
+	float GustTimer = 0.f;
+	float Lp1[2] = { 0.f, 0.f };
+	float Lp2[2] = { 0.f, 0.f };
+	float Brown = 0.f;
+	float WhistleState[4] = { 0.f, 0.f, 0.f, 0.f };
+	float WhistleCoef[5] = { 0.f, 0.f, 0.f, 0.f, 0.f };
+	int32 Counter = 0;
 };
 
 /** Подвижные части процедурного зверя — для простой анимации кодом. */
@@ -117,9 +151,25 @@ namespace HorrorArt
 	float AnimalCapsuleRadius(EAnimalKind Kind);
 	float AnimalCapsuleHalfHeight(EAnimalKind Kind);
 
-	/** Проиграть звук (в мире или 2D). На выделенном сервере ничего не делает. */
+	/**
+	 * Проиграть звук (в мире или 2D). На выделенном сервере ничего не делает; дальше Range от слушателя — тоже.
+	 * Variant < 0 — случайный вариант. Свой звук /Game/Audio/SFX_<Имя> (например SFX_Scream) заменяет синтез.
+	 */
 	UAudioComponent* PlaySfx(const UObject* WorldContext, ESfx Sfx, const FVector& Location, bool b2D = false,
-		float Volume = 1.f, float Range = 4000.f, float Pitch = 1.f);
+		float Volume = 1.f, float Range = 4000.f, float Pitch = 1.f, int32 Variant = -1);
+
+	/** Ветер вокруг локального игрока (2D, бесконечный). Свой звук — /Game/Audio/SFX_Wind. */
+	UAudioComponent* StartWind(const UObject* WorldContext);
+
+	/** Шаги по пройденному пути: каждые Stride см — звук у ног. */
+	void TickFootsteps(AActor* Actor, float& Distance, float Speed, float DeltaSeconds, float Stride, ESfx Sfx,
+		const FVector& Feet, float Volume, float Range, float Pitch = 1.f);
+
+	/** Записать все синтезированные звуки (и минуту ветра) в WAV — послушать без игры. */
+	void DumpSfx(const FString& Directory);
+
+	/** Чем звучит шаг зверя. */
+	ESfx AnimalStepSfx(EAnimalKind Kind);
 
 	/** Цвет куртки словами: «Красный», «Синий»... — так игроки зовут друг друга. */
 	FString ColorName(int32 ColorIndex);

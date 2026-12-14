@@ -37,3 +37,5 @@ ArtSource/Textures/Source/
 # Система
 Thumbs.db
 .DS_Store
+
+__pycache__/

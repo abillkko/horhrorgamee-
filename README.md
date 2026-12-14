@@ -81,6 +81,8 @@ IP показан прямо в меню (и в меню паузы у хост�
 - `-StoryAtLair` — вместе с Lair: появиться у логова с факелом. `-StoryAutoBurn` — ещё и сжечь шкуру сам (проверка победы).
 - `-AnimalTest` — звери рядом со стартом. `-SkinwalkerTest=animal` — скинволкер сразу в облике зверя.
 - `-ShowMenu` — главное меню.
+- `-SkinwalkerTest` — скинволкер-чудовище перед игроком (`=disguise` — в облике игрока). `-AutoShotFaceSkinwalker` — камера на него.
+- `-DumpSfx` — записать все синтезированные звуки (и минуту ветра) в WAV в `Saved/SfxPreview/`.
 
 Примеры:
 ```
@@ -95,12 +97,24 @@ ArtSource\Unreal\autoshot.ps1 -Shots win:0 -Extra '-StoryStage=Lair -StoryAtLair
 Как устроено:
 1. `ArtSource/Textures/download_textures.ps1` скачивает текстуры CC0 с Poly Haven (список в `ArtSource/Textures/CREDITS.md`).
 2. Blender `ArtSource/Blender/process_textures.py` делает из них PS1-текстуры: 128 px, 15-битный цвет, дизеринг.
-3. Blender `ArtSource/Blender/build_assets.py` строит лоуполи-модели (рельеф, дорога, ели, камни, дома, машина, игрок, скинволкер) и выгружает FBX и `layout.json` в `ArtSource/Export/`. Превью персонажей — `preview_characters.py`.
+3. Blender `ArtSource/Blender/build_assets.py` строит лоуполи-модели (рельеф, дорога, ели, камни, дома, машина; старые цельные игрок и скинволкер — запасной вариант) и выгружает FBX и `layout.json` в `ArtSource/Export/`. Превью персонажей — `preview_characters.py`.
 4. `ArtSource/Unreal/build_map.py` (запускается через `run_build_map.ps1`) импортирует всё в UE, создаёт материалы и собирает уровень.
+5. Blender `ArtSource/Blender/build_characters.py` строит персонажей из жёстких частей, как в играх PS1:
+   игрок (куртка с капюшоном, рюкзак, валенки), скинволкер (череп оленя, рога, рёбра, длинные руки с когтями,
+   ноги с копытами), олень, лось, волк, лиса, заяц. Каждая часть — отдельный FBX (`SM_Player_Thigh` и т.п.),
+   суставы пишутся в `Source/HORHORGAME/RigLayout.h`, превью — в `Saved/CharacterPreview/`.
+6. `ArtSource/Unreal/run_import_characters.ps1` импортирует части в `/Game/Environment/Meshes`.
+   Анимация (шаг, бег, дыхание, взгляд, факел, полено, лежит, тащат, пасть и рывки головы скинволкера) — процедурная, в `HumanRig.cpp`.
+
+## Звуки
+Все звуки синтезируются в коде (`HorrorArt.cpp`), файлов не нужно: живой стереоветер с порывами
+(тише в машине и хижине), шаги по снегу и доскам, копыта и лапы зверей, крики, рык и далёкий плач скинволкера —
+у каждого звука несколько вариантов. Свой звук можно подложить: `/Game/Audio/SFX_<Имя>` (например `SFX_Scream`,
+`SFX_StepSnow`, `SFX_Wind`) — игра возьмёт его вместо синтеза.
 
 Пересобрать всё одной командой (окно редактора UE должно быть закрыто):
 ```
-ArtSource\rebuild_all.ps1            # Blender + C++ + карта + тестовые скриншоты
+ArtSource\rebuild_all.ps1            # Blender + C++ + карта + персонажи + тестовые скриншоты
 ArtSource\rebuild_all.ps1 -SkipBlender -SkipShots
 ```
 Тестовые скриншоты: `ArtSource\Unreal\autoshot.ps1 -Shots start:0,town:0:10500/-2880/1200/-25`, результат в `Saved/AutoShots/`.
@@ -117,5 +131,5 @@ ArtSource\rebuild_all.ps1 -SkipBlender -SkipShots
 9. ✅ Меню: создать игру / подключиться по IP, пауза по Esc
 10. ✅ Сборка готовой игры для Windows (`ArtSource\package_game.ps1`)
 11. ✅ Сюжет, цели и концовка: посёлок → хижина → ночь → логово, звери и превращения скинволкера
-12. ⬜ Звуки: ветер, шаги, мотор, крики скинволкера
+12. ✅ Звуки: ветер, шаги, крики скинволкера; персонажи из частей с анимацией (⬜ звук мотора)
 13. ⬜ Поиск игр без ввода IP (Steam / EOS)

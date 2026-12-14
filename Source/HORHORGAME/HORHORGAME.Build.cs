@@ -1,4 +1,4 @@
-using UnrealBuildTool;
+﻿using UnrealBuildTool;
 
 public class HORHORGAME : ModuleRules
 {
@@ -11,6 +11,7 @@ public class HORHORGAME : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
+			"AudioExtensions",
 			"InputCore",
 			"EnhancedInput",
 			"AIModule",
