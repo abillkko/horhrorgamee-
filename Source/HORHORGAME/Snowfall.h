@@ -9,7 +9,7 @@ class UMaterialInterface;
 
 /**
  * Снегопад вокруг камеры локального игрока. Чисто визуальный эффект:
- * у каждого игрока свой, по сети не передаётся. Снежинки — маленькие кубики (PS1).
+ * у каждого игрока свой, по сети не передаётся.
  */
 UCLASS()
 class HORHORGAME_API ASnowfall : public AActor
@@ -41,7 +41,7 @@ public:
 
 	/** Размер снежинки (масштаб куба 1 м). */
 	UPROPERTY(EditAnywhere, Category = "Snow")
-	float FlakeScale = 0.07f;
+	float FlakeScale = 0.026f;
 
 	/** Материал снежинок (светящийся белый, задаётся скриптом сборки карты). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Snow")

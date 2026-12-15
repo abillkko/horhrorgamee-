@@ -20,7 +20,7 @@ struct FVoiceClip
  * Состояние игрока, которое переживает его тело: цвет куртки, «забран ли скинволкером»
  * и записанные фразы его голоса — их потом повторяет скинволкер.
  *
- * Фразы пишет компьютер самого игрока со своего микрофона (отдельно от голосового чата),
+ * Фразы пишет компьютер самого игрока со своего микрофона,
  * отправляет серверу кусками, а сервер раздаёт их всем — чтобы скинволкер мог «заговорить» сразу.
  */
 UCLASS()
@@ -50,6 +50,16 @@ public:
 
 	// ------------------------------------------------ голос для скинволкера
 
+	void ToggleMic();
+	void ToggleEcho();
+	bool MicEnabled() const { return Capture.IsValid(); }
+	bool EchoEnabled() const { return bEcho; }
+	bool MicFailed() const { return bMicFailed; }
+	bool Speaking() const;
+	void PlayPacket(const TArray<uint8>& Data);
+	int32 ReceivedPackets = 0;
+	int32 HeardEchoes = 0;
+	int32 EchoCount() const { return Clips.Num(); }
 	static constexpr int32 VoiceSampleRate = 8000;
 
 	bool HasVoiceClips() const { return Clips.Num() > 0; }
@@ -68,6 +78,31 @@ protected:
 	void OnRep_Taken();
 
 private:
+	void StopCapture();
+	void StreamFrame(const int16* Samples, int32 Num, bool bSpeech);
+	void StopPlayback();
+
+	UFUNCTION(Server, Unreliable)
+	void ServerSpeech(const TArray<uint8>& Data);
+	UFUNCTION(Server, Reliable)
+	void ServerClearEcho();
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastClearEcho();
+
+	UPROPERTY(Transient)
+	TObjectPtr<class USoundWaveProcedural> Stream;
+	UPROPERTY(Transient)
+	TObjectPtr<class UAudioComponent> Speaker;
+	TArray<uint8> Packet;
+	TArray<int16> TestSamples;
+	int32 TestPosition = 0;
+	float VoiceUntil = -1.f;
+	float LastPacket = -10.f;
+	float PacketBudget = 3200.f;
+	float LastBudgetTime = 0.f;
+	bool bEcho = true;
+	bool bMicFailed = false;
+	bool bTestVoice = false;
 	bool IsLocalPlayerState() const;
 	void StartCapture();
 	void ReadMicrophone(float DeltaSeconds);

@@ -5,6 +5,7 @@
 #include "HorrorPlayerController.generated.h"
 
 class SWidget;
+class AHorrorPlayerState;
 
 /** Управляет меню: главное (на старте игры) и пауза по Esc. */
 UCLASS()
@@ -17,6 +18,9 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void SetupInputComponent() override;
 	virtual void PlayerTick(float DeltaTime) override;
+
+	UFUNCTION(Client, Unreliable)
+	void ClientSpeech(AHorrorPlayerState* Source, const TArray<uint8>& Data);
 
 	void ShowMenu(bool bMainMenu, const FString& Message = FString());
 	void HideMenu();
@@ -39,6 +43,8 @@ public:
 
 private:
 	void TogglePauseMenu();
+	void ToggleMic();
+	void ToggleEcho();
 
 	TSharedPtr<SWidget> MenuWidget;
 	TSharedPtr<SWidget> ReadableWidget;

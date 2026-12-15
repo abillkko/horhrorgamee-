@@ -75,6 +75,34 @@
    "MI_Plain",
    "MI_Bone"
   ],
+  "SM_Doe_Body": [
+   "MI_Plain"
+  ],
+  "SM_Doe_Head": [
+   "MI_Plain"
+  ],
+  "SM_Doe_LegF": [
+   "MI_Plain",
+   "MI_Bone"
+  ],
+  "SM_Doe_LegB": [
+   "MI_Plain",
+   "MI_Bone"
+  ],
+  "SM_Fawn_Body": [
+   "MI_Plain"
+  ],
+  "SM_Fawn_Head": [
+   "MI_Plain"
+  ],
+  "SM_Fawn_LegF": [
+   "MI_Plain",
+   "MI_Bone"
+  ],
+  "SM_Fawn_LegB": [
+   "MI_Plain",
+   "MI_Bone"
+  ],
   "SM_Elk_Body": [
    "MI_Plain"
   ],
@@ -140,7 +168,7 @@
   "MI_CarPaint": "T_Metal",
   "MI_Plain": "T_White",
   "MI_Glow": "T_White",
-  "MI_Parka": "T_White",
+  "MI_Parka": "T_Canvas",
   "MI_Skin": "T_Bark",
   "MI_Bone": "T_Rock"
  }

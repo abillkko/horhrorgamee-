@@ -76,6 +76,17 @@ def import_part(name, materials, order):
         match = next((m for m in materials if slot_name == m or slot_name.startswith(m + "_")), order[i])
         mesh.set_material(i, materials[match])
     sme = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+    if name.startswith(("SM_Deer_", "SM_Doe_", "SM_Fawn_", "SM_Skinwalker_")):
+        options = unreal.StaticMeshReductionOptions()
+        options.set_editor_property("auto_compute_lod_screen_size", False)
+        levels = []
+        for ratio, size in ((1., 1.), (.48, .085), (.22, .032)):
+            level = unreal.StaticMeshReductionSettings()
+            level.set_editor_property("percent_triangles", ratio)
+            level.set_editor_property("screen_size", size)
+            levels.append(level)
+        options.set_editor_property("reduction_settings", levels)
+        sme.set_lods(mesh, options)
     sme.remove_collisions(mesh)
     eal.save_asset(path)
     return mesh

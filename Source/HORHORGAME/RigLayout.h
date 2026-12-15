@@ -55,6 +55,26 @@ namespace RigLayout
 		{ TEXT("Eye_L"), 1, 35.52f, -6.80f, 48.45f, nullptr, false },
 		{ TEXT("Eye_R"), 1, 35.52f, 6.80f, 48.45f, nullptr, false },
 	};
+	inline const FRigJointDesc Doe[] = {
+		{ TEXT("Body"), -1, 0.00f, -0.00f, 0.00f, TEXT("SM_Doe_Body"), false },
+		{ TEXT("Neck"), 0, 41.16f, -0.00f, 101.00f, TEXT("SM_Doe_Head"), false },
+		{ TEXT("LegFL"), 0, 37.24f, -9.90f, 74.60f, TEXT("SM_Doe_LegF"), false },
+		{ TEXT("LegFR"), 0, 37.24f, 9.90f, 74.60f, TEXT("SM_Doe_LegF"), false },
+		{ TEXT("LegBL"), 0, -37.24f, -9.90f, 74.60f, TEXT("SM_Doe_LegB"), false },
+		{ TEXT("LegBR"), 0, -37.24f, 9.90f, 74.60f, TEXT("SM_Doe_LegB"), false },
+		{ TEXT("Eye_L"), 1, 36.56f, -6.28f, 43.42f, nullptr, false },
+		{ TEXT("Eye_R"), 1, 36.56f, 6.28f, 43.42f, nullptr, false },
+	};
+	inline const FRigJointDesc Fawn[] = {
+		{ TEXT("Body"), -1, 0.00f, -0.00f, 0.00f, TEXT("SM_Fawn_Body"), false },
+		{ TEXT("Neck"), 0, 30.41f, -0.00f, 77.78f, TEXT("SM_Fawn_Head"), false },
+		{ TEXT("LegFL"), 0, 27.51f, -7.80f, 57.30f, TEXT("SM_Fawn_LegF"), false },
+		{ TEXT("LegFR"), 0, 27.51f, 7.80f, 57.30f, TEXT("SM_Fawn_LegF"), false },
+		{ TEXT("LegBL"), 0, -27.51f, -7.80f, 57.30f, TEXT("SM_Fawn_LegB"), false },
+		{ TEXT("LegBR"), 0, -27.51f, 7.80f, 57.30f, TEXT("SM_Fawn_LegB"), false },
+		{ TEXT("Eye_L"), 1, 23.98f, -5.32f, 28.71f, nullptr, false },
+		{ TEXT("Eye_R"), 1, 23.98f, 5.32f, 28.71f, nullptr, false },
+	};
 	inline const FRigJointDesc Elk[] = {
 		{ TEXT("Body"), -1, 0.00f, -0.00f, 0.00f, TEXT("SM_Elk_Body"), false },
 		{ TEXT("Neck"), 0, 69.30f, -0.00f, 167.50f, TEXT("SM_Elk_Head"), false },

@@ -23,7 +23,11 @@ public:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	/** Задать до FinishSpawning. */
-	void InitKind(EAnimalKind InKind) { Kind = InKind; }
+	void InitKind(EAnimalKind InKind, uint8 Variant = 0)
+	{
+		Kind = InKind;
+		DeerVariant = Variant;
+	}
 	EAnimalKind GetKind() const { return Kind; }
 
 	/** Сервер: напугать (например, рядом закричал скинволкер). */
@@ -34,6 +38,9 @@ private:
 
 	UPROPERTY(Replicated)
 	EAnimalKind Kind = EAnimalKind::Deer;
+
+	UPROPERTY(Replicated)
+	uint8 DeerVariant = 0;
 
 	UPROPERTY(Replicated)
 	bool bGrazing = false;
@@ -62,6 +69,7 @@ private:
 	FVector Home = FVector::ZeroVector;
 	FVector WatchTarget = FVector::ZeroVector;
 	float ModeUntil = 0.f;
+	float AnimationTime = 0.f;
 	float ThinkTimer = 0.f;
 	float NextHowlTime = 0.f;
 	float StepDistance = 0.f;

@@ -465,6 +465,32 @@ void AHorrorGameMode::PlaceLanterns()
 			SpawnProp((int32)EPropKind::Lantern, FVector(P.X, P.Y, Z - 5.f), (-Side * ((i % 2) ? 1.f : -1.f)).Rotation());
 		}
 	}
+	// A small family by the lanterns. One animal will not run.
+	if (ASkinwalker* S = GetSkinwalker())
+	{
+		for (int32 i = 0; i < 12; ++i)
+		{
+			FVector Spot;
+			const FVector P = FMath::Lerp(From, Door, .32f + i*.033f) + Side*(i%2 ? 290.f : -290.f);
+			if (!FindGround(P, Spot)) continue;
+			if (!S->WaitOnTrail(Spot, (From - Door).GetSafeNormal2D())) break;
+			for (int32 j = 0; j < 6; ++j)
+			{
+				FVector Ground;
+				const FVector Delta = FRotator(0, 60.f*j, 0).Vector() * (390.f + j*42.f);
+				if (!FindGround(P + Delta, Ground)) continue;
+				Ground.Z += HorrorArt::AnimalCapsuleHalfHeight(EAnimalKind::Deer) - 110.f;
+				const FTransform Transform(FRotator(0, j*97.f, 0), Ground);
+				if (AWildAnimal* A = GetWorld()->SpawnActorDeferred<AWildAnimal>(AWildAnimal::StaticClass(),
+					Transform, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn))
+				{
+					A->InitKind(EAnimalKind::Deer, j%3);
+					A->FinishSpawning(Transform);
+				}
+			}
+			break;
+		}
+	}
 	UE_LOG(LogHorrorGame, Display, TEXT("Story: %d lanterns to the cabin"), Count + 1);
 }
 
@@ -540,7 +566,7 @@ void AHorrorGameMode::SpawnAnimals()
 		float MinDist; // от посёлка и машины
 	};
 	const FGroup Plan[] = {
-		{ EAnimalKind::Deer, 2, 4, 3500.f },
+		{ EAnimalKind::Deer, 7, 6, 2400.f },
 		{ EAnimalKind::Rabbit, 8, 1, 2500.f },
 		{ EAnimalKind::Fox, 3, 1, 3000.f },
 		{ EAnimalKind::Elk, 2, 1, 4500.f },
@@ -548,7 +574,7 @@ void AHorrorGameMode::SpawnAnimals()
 	};
 	const bool bTest = FParse::Param(FCommandLine::Get(), TEXT("AnimalTest"));
 	FVector TestAnchor = CarStart;
-	int32 Spawned = 0;
+	int32 Spawned = 0, DeerCount = 0;
 	for (const FGroup& G : Plan)
 	{
 		for (int32 g = 0; g < G.Groups; ++g)
@@ -557,9 +583,16 @@ void AHorrorGameMode::SpawnAnimals()
 			bool bFound = false;
 			for (int32 Try = 0; Try < 40 && !bFound; ++Try)
 			{
-				const FVector P = bTest
+				FVector P = bTest
 					? TestAnchor + FRotator(0.f, FMath::FRandRange(0.f, 360.f), 0.f).Vector() * FMath::FRandRange(900.f, 2500.f)
 					: FVector(FMath::FRandRange(-PlayArea, PlayArea), FMath::FRandRange(-PlayArea, PlayArea), 0.f);
+				if (!bTest && G.Kind == EAnimalKind::Deer && g < 4 && Try < 28)
+				{
+					// Road centreline from Blender, in centimetres with Y inverted.
+					const float X = -11100.f + 5450.f * g + FMath::FRandRange(-500.f, 500.f);
+					const float Y = -3500.f * FMath::Sin(X/7000.f) - 1500.f * FMath::Sin(X/2300.f + 1.3f);
+					P = FVector(X, Y + (g%2 ? -1.f : 1.f) * FMath::FRandRange(620.f, 950.f), 0);
+				}
 				const bool bFarEnough = bTest || (FVector::Dist2D(P, TownCenter) > G.MinDist && FVector::Dist2D(P, CarStart) > G.MinDist
 					&& (!Cabin || FVector::Dist2D(P, Cabin->GetActorLocation()) > 2500.f));
 				float Z = 0.f;
@@ -576,26 +609,43 @@ void AHorrorGameMode::SpawnAnimals()
 			}
 			for (int32 m = 0; m < G.PerGroup; ++m)
 			{
-				const FVector Offset = m == 0 ? FVector::ZeroVector : FRotator(0.f, m * 97.f, 0.f).Vector() * FMath::FRandRange(250.f, 600.f);
-				float Z = GroupCenter.Z;
-				if (!GroundAt(FVector2D(GroupCenter + Offset), Z))
-				{
-					continue;
-				}
 				const float Half = HorrorArt::AnimalCapsuleHalfHeight(G.Kind);
-				const FTransform T(FRotator(0.f, FMath::FRandRange(0.f, 360.f), 0.f), FVector(GroupCenter.X + Offset.X, GroupCenter.Y + Offset.Y, Z + Half + 10.f));
+				FVector Spot;
+				bool bFree = false;
+				for (int32 Attempt = 0; Attempt < 36 && !bFree; ++Attempt)
+				{
+					const float Angle = m * 137.5f + Attempt * 53.f;
+					const float Radius = m == 0 && Attempt == 0 ? 0.f : FMath::FRandRange(270.f, Attempt < 12 ? 680.f : 1300.f);
+					const FVector Candidate = GroupCenter + FRotator(0, Angle, 0).Vector() * Radius;
+					bFree = FindGround(Candidate, Spot) && FMath::Abs(Spot.Z - 140.f - GroupCenter.Z) < 250.f;
+				}
+				if (!bFree && G.Kind == EAnimalKind::Deer)
+				{
+					for (int32 Retry = 0; Retry < 24 && !bFree; ++Retry)
+					{
+						const FVector Candidate(FMath::FRandRange(-PlayArea, PlayArea), FMath::FRandRange(-PlayArea, PlayArea), 0);
+						bFree = FVector::Dist2D(Candidate, TownCenter) > G.MinDist &&
+							FVector::Dist2D(Candidate, CarStart) > G.MinDist &&
+							(!Cabin || FVector::Dist2D(Candidate, Cabin->GetActorLocation()) > 2500.f) &&
+							FindGround(Candidate, Spot);
+					}
+				}
+				if (!bFree) continue;
+				Spot.Z += Half - 110.f;
+				const FTransform T(FRotator(0.f, FMath::FRandRange(0.f, 360.f), 0.f), Spot);
 				AWildAnimal* Animal = GetWorld()->SpawnActorDeferred<AWildAnimal>(AWildAnimal::StaticClass(), T, nullptr, nullptr,
 					ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
 				if (Animal)
 				{
-					Animal->InitKind(G.Kind);
+					Animal->InitKind(G.Kind, G.Kind == EAnimalKind::Deer ? (m == 5 ? 2 : (m % 2)) : 0);
 					Animal->FinishSpawning(T);
 					++Spawned;
+					if (G.Kind == EAnimalKind::Deer) ++DeerCount;
 				}
 			}
 		}
 	}
-	UE_LOG(LogHorrorGame, Display, TEXT("Story: %d animals in the forest"), Spawned);
+	UE_LOG(LogHorrorGame, Display, TEXT("Story: %d animals in the forest, %d deer"), Spawned, DeerCount);
 }
 
 AStoryInteractable* AHorrorGameMode::SpawnInteractable(int32 Kind, int32 Index, const FVector& Location, const FRotator& Rotation)

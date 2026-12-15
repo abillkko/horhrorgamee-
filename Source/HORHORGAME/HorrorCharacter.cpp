@@ -29,8 +29,6 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Net/UnrealNetwork.h"
-#include "Net/VoiceConfig.h"
-#include "Sound/SoundAttenuation.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -271,12 +269,6 @@ void AHorrorCharacter::PawnClientRestart()
 		{
 			Subsystem->RemoveMappingContext(MappingContext);
 			Subsystem->AddMappingContext(MappingContext, 0);
-		}
-		// Открытый микрофон: голос передаётся всё время, слышно его только рядом
-		if (!bStartedTalking)
-		{
-			PC->ToggleSpeaking(true);
-			bStartedTalking = true;
 		}
 	}
 }
@@ -737,7 +729,6 @@ void AHorrorCharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	UpdateSpeed();
 	UpdateColor();
-	UpdateVoice();
 	UpdateFootsteps(DeltaSeconds);
 	UpdateBodyAnimation(DeltaSeconds);
 
@@ -927,35 +918,6 @@ void AHorrorCharacter::UpdateColor()
 	AppliedColor = PS->ColorIndex;
 }
 
-void AHorrorCharacter::UpdateVoice()
-{
-	// Голос чужого игрока звучит из его тела и затихает с расстоянием
-	if (Talker || IsLocallyControlled() || GetNetMode() == NM_DedicatedServer)
-	{
-		return;
-	}
-	APlayerState* PS = GetPlayerState();
-	if (!PS)
-	{
-		return;
-	}
-	Talker = UVOIPTalker::CreateTalkerForPlayer(PS);
-	if (!Talker)
-	{
-		return;
-	}
-	VoiceAttenuation = NewObject<USoundAttenuation>(this);
-	FSoundAttenuationSettings& Att = VoiceAttenuation->Attenuation;
-	Att.bAttenuate = true;
-	Att.bSpatialize = true;
-	Att.AttenuationShape = EAttenuationShape::Sphere;
-	Att.AttenuationShapeExtents = FVector(250.f, 0.f, 0.f);
-	Att.FalloffDistance = FMath::Max(VoiceRange - 250.f, 100.f);
-	Talker->Settings.AttenuationSettings = VoiceAttenuation;
-	USceneComponent* HeadComp = BodyAnim.HeadComponent();
-	Talker->Settings.ComponentToAttachTo = HeadComp ? HeadComp : Body.Get();
-}
-
 void AHorrorCharacter::UpdateScreenEffects(float DeltaSeconds)
 {
 	if (!Survival || !Camera)
@@ -988,7 +950,9 @@ void AHorrorCharacter::UpdateScreenEffects(float DeltaSeconds)
 	PP.bOverride_SceneFringeIntensity = true;
 	PP.SceneFringeIntensity = 5.f * FMath::Max(HallucinationAlpha, CaptureFx);
 	PP.bOverride_FilmGrainIntensity = true;
-	PP.FilmGrainIntensity = 0.15f + 0.85f * FMath::Max(HallucinationAlpha, CaptureFx);
+	PP.bOverride_BloomIntensity = true;
+	PP.BloomIntensity = 0.24f;
+	PP.FilmGrainIntensity = 0.65f * FMath::Max(HallucinationAlpha, CaptureFx);
 
 	const float Breathing = FMath::Sin(Time * 1.3f) * 6.f * HallucinationAlpha * HallucinationAlpha;
 	Camera->SetFieldOfView(FHorrorSettings::Get().FieldOfView + Breathing);

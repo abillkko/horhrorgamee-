@@ -2,6 +2,7 @@
 
 #include "HorrorGameInstance.h"
 #include "HorrorMenu.h"
+#include "HorrorPlayerState.h"
 #include "HorrorSettings.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/Engine.h"
@@ -73,7 +74,24 @@ void AHorrorPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 void AHorrorPlayerController::SetupInputComponent()
 {
 	Super::SetupInputComponent();
+	InputComponent->BindKey(EKeys::V, IE_Pressed, this, &AHorrorPlayerController::ToggleMic);
+	InputComponent->BindKey(EKeys::B, IE_Pressed, this, &AHorrorPlayerController::ToggleEcho);
 	InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &AHorrorPlayerController::TogglePauseMenu);
+}
+
+void AHorrorPlayerController::ToggleMic()
+{
+	if (AHorrorPlayerState* PS = GetPlayerState<AHorrorPlayerState>()) PS->ToggleMic();
+}
+
+void AHorrorPlayerController::ToggleEcho()
+{
+	if (AHorrorPlayerState* PS = GetPlayerState<AHorrorPlayerState>()) PS->ToggleEcho();
+}
+
+void AHorrorPlayerController::ClientSpeech_Implementation(AHorrorPlayerState* Source, const TArray<uint8>& Data)
+{
+	if (IsValid(Source)) Source->PlayPacket(Data);
 }
 
 void AHorrorPlayerController::PlayerTick(float DeltaTime)

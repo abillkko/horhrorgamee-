@@ -1,5 +1,5 @@
 """
-HORHORGAME — генератор low-poly ассетов в стиле PS1 для Blender.
+HORHORGAME — генератор окружения для Blender.
 
 Запуск (без окна):
   blender --background --factory-startup --python ArtSource/Blender/build_assets.py
@@ -52,7 +52,7 @@ MATERIALS = {
     "MI_CarPaint": ("T_Metal", 1.5),
     "MI_Plain": ("T_White", 1.0),
     "MI_Glow": ("T_White", 1.0),
-    "MI_Parka": ("T_White", 1.0),   # цвет куртки задаёт игра (параметр Tint)
+    "MI_Parka": ("T_Canvas", 0.55),   # цвет куртки задаёт игра (параметр Tint)
     "MI_Skin": ("T_Bark", 0.8),     # шкура скинволкера
     "MI_Bone": ("T_Rock", 0.6),     # череп и когти
 }
@@ -146,7 +146,7 @@ class Builder:
             f.material_index = idx
             f.normal_update()
             n = f.normal
-            j = 1.0 + rnd.uniform(-jitter, jitter)
+            j = 1.0 + 0.12 * rnd.uniform(-jitter, jitter)
             for loop in f.loops:
                 s = snow(loop) if callable(snow) else (snow or 0.0)
                 loop[self.col] = (tint[0] * j, tint[1] * j, tint[2] * j, 1.0 - s)
@@ -197,11 +197,15 @@ class Builder:
     def finish(self):
         bm = self.bm
         bm.normal_update()
+        # Keep architectural corners and cylinder caps crisp.
+        for face in bm.faces:
+            face.smooth = True
+        for edge in bm.edges:
+            if edge.is_manifold and edge.calc_face_angle() > math.radians(54):
+                edge.smooth = False
         me = bpy.data.meshes.new(self.name)
         bm.to_mesh(me)
         bm.free()
-        for poly in me.polygons:
-            poly.use_smooth = False  # плоские грани — PS1
         me.color_attributes.active_color_index = 0
         me.color_attributes.render_color_index = 0
         for mat in self.mats:
@@ -268,8 +272,8 @@ def build_terrain():
 
 def build_road():
     b = Builder("SM_Road")
-    lanes = [-3.8, -2.4, 0.0, 2.4, 3.8]
-    lane_snow = [1.0, 0.0, 0.0, 0.0, 1.0]
+    lanes = [-3.8, -2.8, -2.35, -1.94, -1.48, -.92, -.56, 0, .56, .92, 1.48, 1.94, 2.35, 2.8, 3.8]
+    lane_snow = [1, .68, .04, .08, .46, .07, .03, .68, .03, .07, .46, .08, .04, .68, 1]
     rows, dist = [], []
     x, travelled = -HALF + 2.0, 0.0
     while x <= HALF - 2.0:
@@ -302,23 +306,46 @@ def build_road():
 
 def build_pine(name, tiers, height_scale):
     b = Builder(name)
-    b.cone((0, 0, 0.6), 0.28, 0.22, 1.2, 6, "MI_Bark")
-    z = 1.0
-    for r in tiers:
-        depth = 2.4 * height_scale
-        b.cone((0, 0, z + depth / 2), r, 0.0, depth, 7, "MI_Needles",
-               snow=snow_above(z + depth * 0.4, z + depth * 0.95))
-        z += depth * 0.55
+    rng = random.Random(name)
+    h = 1 + height_scale * (2.4 + 1.32 * (len(tiers) - 1))
+    b.cone((0, 0, h * .48), .24, .018, h * 1.04, 14, "MI_Bark")
+    # Ridged branches, drooping tips, snow caught on the upper surfaces.
+    for layer in range(13):
+        t = layer / 12
+        count = 10 - int(t * 5)
+        for k in range(count):
+            a = layer * 2.4 + math.tau * (k + rng.uniform(-.16, .16)) / count
+            axis = Vector((math.cos(a), math.sin(a), 0))
+            side = Vector((-axis.y, axis.x, 0))
+            base = Vector((0, 0, 1.76 + t * (h - 2) + rng.uniform(-.16, .16)))
+            length = tiers[0] * (1 - .9*t) * rng.uniform(.78, 1.08)
+            rows, faces, uv = [], [], {}
+            for r, lift in [(0, .04), (.43, -.08), (.78, -.26), (1, -.23)]:
+                center = base + length * (axis*r + Vector((0, 0, lift + .72*t*r)))
+                row = []
+                for j in (-1, 0, 1):
+                    point = center + length * (side * (.35*j) + Vector((0, 0, -.15*abs(j))))
+                    v = b.bm.verts.new(point)
+                    uv[v] = (.5 + .496*j, .996 - .992*r)
+                    row.append(v)
+                if rows:
+                    old = rows[-1]
+                    for j in range(2):
+                        faces.append(b.bm.faces.new((old[j], row[j], row[j+1], old[j+1])))
+                rows.append(row)
+            b.assign(faces, "MI_Needles", uv_fn=lambda loop: uv[loop.vert])
     return b.finish()
 
 
 def build_rock():
     b = Builder("SM_Rock")
-    faces = b.track(lambda: bmesh.ops.create_icosphere(b.bm, subdivisions=1, radius=1.0))
+    faces = b.track(lambda: bmesh.ops.create_icosphere(b.bm, subdivisions=3, radius=1.0))
     for v in b.bm.verts:
-        v.co *= 1.0 + rnd.uniform(-0.25, 0.25)
-        v.co.z *= 0.65
-    b.assign(faces, "MI_Rock", tint=(0.40, 0.43, 0.50), snow=snow_above(0.15, 0.6))
+        v.co *= 1 + .26 * noise.noise(v.co * 1.8) + .09 * noise.noise(v.co * 5)
+        v.co.z *= .69
+    b.bm.normal_update()
+    b.assign(faces, "MI_Rock", tint=(.42, .44, .48),
+             snow=lambda l: smoothstep(.35, .8, l.vert.normal.z) * smoothstep(.03, .38, l.vert.co.z))
     return b.finish()
 
 
@@ -348,42 +375,128 @@ def build_house(name, wall_tint, lit_windows):
           snow=snow_above(zt + rh * 0.8 + 0.7, zt + rh * 0.8 + 0.8))
 
     fy = d / 2 + 0.03
-    b.quad([(-0.6, fy, 0.0), (0.6, fy, 0.0), (0.6, fy, 2.1), (-0.6, fy, 2.1)], "MI_Door",
+    b.quad([(-0.6, fy, 0.0), (0.6, fy, 0.0), (0.6, fy, 2.1), (-0.6, fy, 2.1)][::-1], "MI_Door",
            uv_fn=lambda loop: ((loop.vert.co.x + 0.6) / 1.2, loop.vert.co.z / 2.1))
     for cx in (-2.4, 2.4):
         pts = [(cx - 0.7, fy, 1.1), (cx + 0.7, fy, 1.1), (cx + 0.7, fy, 2.2), (cx - 0.7, fy, 2.2)]
         if lit_windows:
-            b.quad(pts, "MI_Glow", tint=(1.0, 0.7, 0.32))
+            b.quad(pts[::-1], "MI_Glow", tint=(1.0, 0.7, 0.32))
         else:
-            b.quad(pts, "MI_Plain", tint=(0.03, 0.035, 0.05))
+            b.quad(pts[::-1], "MI_Plain", tint=(0.03, 0.035, 0.05))
+    timber = (.29, .23, .19)
+    trim = (.68, .61, .48)
+    for s in (-1, 1):
+        b.box((s*3.94, 0, 1.55), (.19, 6.23, 3.31), "MI_Planks", tint=timber)
+        b.box((0, s*3.48, 3.2), (9.13, .18, .27), "MI_Planks", tint=timber)
+        b.box((0, s*3.05, .36), (8.05, .15, .27), "MI_Brick")
+        b.box((s*.65, 3.08, 1.09), (.115, .18, 2.23), "MI_Planks", tint=trim)
+        for end in (-1, 1):
+            b.obox((end*4.49, 0, 5.4), (0, -s*32.15), (0, s*2.075, 0),
+                   (.17, 4.2, .22), "MI_Planks", tint=trim, snow=snow_above(5.1,5.4))
+        for cx in (-2.4, 2.4):
+            b.box((cx+s*.728, 3.085, 1.65), (.105, .15, 1.28), "MI_Planks", tint=trim)
+            b.box((cx, 3.095, 1.65+s*.59), (1.66, .21, .12), "MI_Planks", tint=trim, snow=.24)
+            b.box((cx+s*.236, 3.07, 1.65), (.044, .065, 1.12), "MI_Planks", tint=timber)
+            for plank in range(3):
+                b.box((cx+s*(.88+.132*plank), 3.07, 1.65), (.125, .085, 1.23), "MI_Planks", tint=timber)
+            b.box((cx, 3.08, 1.83+s*.18), (1.43, .075, .042), "MI_Planks", tint=timber)
+    b.box((0, 3.17, 2.27), (1.73, .57, .16), "MI_Planks", tint=timber, snow=snow_above(2.26,2.34))
+    b.box((.45, 3.085, 1.16), (.21, .09, .045), "MI_Plain", tint=timber)
+    b.box((2, -.9, 5.78), (.87, .87, .14), "MI_Brick", snow=snow_above(5.72,5.84))
+    ice = random.Random(name)
+    for i in range(54):
+        length = ice.uniform(.08, .48)
+        b.cone((ice.uniform(-4.4,4.4), 3.54, 3.1-length*.5), .003, .032, length, 6,
+               "MI_Plain", tint=(.39,.5,.58))
     return b.finish()
 
 
 def build_car():
     """Нос машины смотрит в +X. Начало координат — центр у земли."""
     b = Builder("SM_Car")
-    paint = (0.75, 0.22, 0.18)
-    b.box((0, 0, 0.72), (4.4, 1.8, 0.7), "MI_CarPaint", tint=paint, snow=snow_above(1.0, 1.08))
-    cabin = b.track(lambda: bmesh.ops.create_cube(
-        b.bm, size=1.0, matrix=Matrix.Translation((-0.35, 0, 1.37)) @ Matrix.Diagonal((2.4, 1.6, 0.6, 1.0))))
-    for f in cabin:
-        for vtx in f.verts:
-            if vtx.co.z > 1.5:
-                vtx.co.x *= 0.8
-                vtx.co.y *= 0.85
-    b.assign(cabin, "MI_Plain", tint=(0.05, 0.06, 0.08), snow=snow_above(1.55, 1.67))
+    paint = (0.38, 0.046, 0.021)
+    rubber, steel = (.024,.029,.033), (.31,.34,.36)
+    def trim(pos, size, color=rubber):
+        b.box(pos, size, "MI_Plain", tint=color)
 
-    wheel_rot = Matrix.Rotation(math.radians(90), 4, 'X')
-    for wx in (-1.4, 1.4):
-        for wy in (-0.85, 0.85):
-            b.cone((wx, wy, 0.36), 0.36, 0.36, 0.26, 8, "MI_Plain", rot=wheel_rot, tint=(0.03, 0.03, 0.03))
-
-    fx = 2.2 + 0.03
-    for cy in (-0.6, 0.6):
-        b.quad([(fx, cy - 0.22, 0.75), (fx, cy + 0.22, 0.75), (fx, cy + 0.22, 0.95), (fx, cy - 0.22, 0.95)],
-               "MI_Glow", tint=(1.0, 0.95, 0.8))
-        b.quad([(-fx, cy + 0.22, 0.75), (-fx, cy - 0.22, 0.75), (-fx, cy - 0.22, 0.95), (-fx, cy + 0.22, 0.95)],
-               "MI_Glow", tint=(0.45, 0.01, 0.005))
+    # Rounded hood and roof, open sight lines from both rows of seats.
+    def panel(pos, size, bevel, frost):
+        faces = b.box(pos, size, "MI_CarPaint", tint=paint)
+        edges = {edge for f in faces for edge in f.edges}
+        new = bmesh.ops.bevel(b.bm, geom=list(edges | {v for e in edges for v in e.verts}),
+                              offset=bevel, segments=4, affect='EDGES')
+        b.assign([f for f in faces if f.is_valid] + list(new["faces"]), "MI_CarPaint",
+                 tint=paint, snow=snow_above(*frost))
+    panel((0,0,.66), (4.39,1.77,.62), .11, (.95,1.06))
+    panel((1.49,0,.953), (1.39,1.73,.13), .058, (.98,1.09))
+    panel((-.56,0,1.697), (2.34,1.58,.13), .058, (1.69,1.75))
+    trim((.65,0,1.0), (.44,1.63,.15))
+    for s in (-1,1):
+        for x, angle in [(.72,-29),(-.53,0),(-1.77,16)]:
+            b.obox((x,s*.766,1.31),(angle,0),(0,0,0),(.076,.085,.86),"MI_CarPaint",tint=paint)
+        trim((-.47,s*.839,.984),(2.94,.047,.053))
+        trim((-.57,s*.63,1.788),(2.03,.04,.06))
+        for x in (-1.26,.12):
+            trim((x,0,1.827),(.053,1.48,.04),steel)
+            trim((x-.17,s*.899,.891),(.2,.035,.037),steel)
+        trim((.67,s*.94,1.087),(.16,.28,.115))
+        trim((.586,s*.957,1.09),(.011,.209,.083),steel)
+        for x in (-1.42,1.42):
+            y = s*.858
+            for radius, extra, depth, color in [(.391,0,.263,rubber),(.245,.136,.024,steel),
+                                                (.194,.152,.019,rubber),(.104,.17,.032,steel)]:
+                b.cone((x,y+s*extra,.389),radius,radius,depth,36,"MI_Plain",
+                       rot=Matrix.Rotation(math.pi/2,4,'X'),tint=color)
+            for k in range(8):
+                b.obox((x,s*1.028,.389),(45*k,0),(0,0,.14),(.042,.021,.157),"MI_Plain",tint=steel)
+        end = s
+        trim((end*2.18,0,.476),(.14,1.84,.135))
+        trim((end*2.26,0,.503),(.033,1.68,.037),steel)
+        trim((-.34,s*.4,1.016),(.16,.48,.32))
+        trim((-.34,s*.4,1.213),(.139,.28,.154))
+        for y in (.52,.723):
+            for r, x, mat, color in [(.102,2.2,"MI_Plain",steel),(.083,2.224,"MI_Glow",(1,.78,.48))]:
+                b.cone((x,s*y,.786),r,r,.052,24,mat,rot=Matrix.Rotation(math.pi/2,4,'Y'),tint=color)
+    trim((2.204,0,.76),(.038,.827,.298))
+    for k in range(6):
+        trim((2.23,0,.644+.046*k),(.016,.79,.012),steel)
+    # Tinted exterior panes. Backface culling keeps the view clear from every seat.
+    glass = (.011, .025, .039)
+    for s in (-1, 1):
+        pts = [(-1.86, s*.765, .967), (.915, s*.765, .967),
+               (.529, s*.765, 1.65), (-1.67, s*.765, 1.65)]
+        b.quad(pts[::-1] if s > 0 else pts, "MI_Plain", tint=glass)
+        trim((-.47, s*.896, .631), (3.96, .023, .049))
+        trim((-.46, s*.909, .645), (3.92, .012, .009), steel)
+        trim((-.49, s*.894, .697), (.011, .02, .522))
+        for x in (-1.42, 1.42):
+            for k in range(-6, 7):
+                b.obox((x, s*.893, .39), (k*14, 0), (0, 0, .411),
+                       (.115,.115,.052), "MI_Plain", tint=rubber)
+        trim((-2.221, s*.66, .776), (.036,.358,.189))
+        for k, tint in enumerate(((.65,.013,.005),(.65,.12,.006),(.36,.37,.34))):
+            b.box((-2.246, s*(.765-k*.104), .78), (.024,.096,.127), "MI_Glow", tint=tint)
+        trim((-2.242, s*.66, .692), (.04,.34,.022),steel)
+    for x1, x2, reverse in [(.914,.53,False),(-1.86,-1.67,True)]:
+        pts = [(x1,-.765,.966),(x1,.765,.966),(x2,.765,1.65),(x2,-.765,1.65)]
+        b.quad(pts[::-1] if reverse else pts, "MI_Plain", tint=glass)
+    # Rear spare tyre, steel rim and wheel nuts.
+    for x, r, depth, shade in [(-2.258,.366,.196,rubber),(-2.36,.223,.022,steel),
+                               (-2.375,.172,.02,rubber),(-2.394,.085,.035,steel)]:
+        b.cone((x,0,.858), r,r,depth,40,"MI_Plain",rot=Matrix.Rotation(math.pi/2,4,'Y'),tint=shade)
+    for k in range(40):
+        b.obox((-2.258,0,.858),(0,k*9),(0,0,.365),(.202,.048,.018),"MI_Plain",tint=rubber)
+    for k in range(8):
+        b.obox((-2.395,0,.858),(0,k*45),(0,0,.139),(.029,.042,.126),"MI_Plain",tint=steel)
+    # Driver's wheel and recessed instrument cluster.
+    for k in range(40):
+        b.obox((.378, .4, 1.003),(0,9*k),(0,0,.167),(.034,.031,.03),"MI_Plain",tint=rubber)
+    trim((.38,.4,1.003),(.057,.317,.034))
+    trim((.38,.4,1.003),(.083,.115,.094),steel)
+    for y in (.48,.32):
+        b.cone((.518,y,1.084),.078,.078,.12,32,"MI_Plain",rot=Matrix.Rotation(math.pi/2,4,'Y'),tint=rubber)
+        for k in range(11):
+            b.obox((.454,y,1.084),(0,k*24-120),(0,0,.059),(.006,.004,.012),"MI_Glow",tint=(.48,.22,.056))
     return b.finish()
 
 
@@ -562,7 +675,7 @@ def export(obj):
         filepath=os.path.join(EXPORT_DIR, obj.name + ".fbx"),
         use_selection=True,
         object_types={'MESH'},
-        mesh_smooth_type='FACE',
+        mesh_smooth_type='EDGE',
         use_triangles=True,
         apply_unit_scale=True,
         add_leaf_bones=False,
@@ -589,6 +702,10 @@ def main():
         build_car(),
     ]
     # раскладка до персонажей — их случайные числа не сдвигают ёлки и дома
+    # Replay the original world seed independently of mesh tessellation.
+    rnd.seed(SEED)
+    for _ in range(17376):
+        rnd.random()
     layout = make_layout(probes)
     objects += [build_player(), build_skinwalker()]
     for obj in objects:

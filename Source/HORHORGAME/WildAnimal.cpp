@@ -22,6 +22,8 @@ AWildAnimal::AWildAnimal()
 	PrimaryActorTick.bCanEverTick = true;
 	bReplicates = true;
 	SetReplicatingMovement(true);
+	SetNetUpdateFrequency(12.f);
+	SetMinNetUpdateFrequency(2.f);
 	SetNetCullDistanceSquared(FMath::Square(9000.f));
 
 	AIControllerClass = AAIController::StaticClass();
@@ -50,6 +52,7 @@ void AWildAnimal::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AWildAnimal, Kind);
+	DOREPLIFETIME_CONDITION(AWildAnimal, DeerVariant, COND_InitialOnly);
 	DOREPLIFETIME(AWildAnimal, bGrazing);
 }
 
@@ -63,7 +66,7 @@ void AWildAnimal::BeginPlay()
 	VisualRoot->SetRelativeLocation(FVector(0.f, 0.f, -HalfHeight));
 	if (GetNetMode() != NM_DedicatedServer)
 	{
-		HorrorArt::BuildAnimal(this, VisualRoot, Kind, false, Parts, Rig);
+		HorrorArt::BuildAnimal(this, VisualRoot, Kind, false, Parts, Rig, DeerVariant);
 	}
 	if (HasAuthority())
 	{
@@ -115,11 +118,22 @@ void AWildAnimal::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	if (GetNetMode() != NM_DedicatedServer)
 	{
-		HorrorArt::AnimateAnimal(Rig, GetVelocity().Size2D(), DeltaSeconds, bGrazing);
-		const bool bBig = Kind == EAnimalKind::Elk || Kind == EAnimalKind::Deer;
-		const FVector Feet = GetActorLocation() - FVector(0.f, 0.f, HorrorArt::AnimalCapsuleHalfHeight(Kind));
-		HorrorArt::TickFootsteps(this, StepDistance, GetVelocity().Size2D(), DeltaSeconds, FMath::Max(Rig.StrideLength * 0.5f, 30.f),
-			HorrorArt::AnimalStepSfx(Kind), Feet, bBig ? 0.7f : 0.4f, bBig ? 1800.f : 1200.f, Kind == EAnimalKind::Elk ? 0.85f : 1.15f);
+		const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+		const AActor* Viewer = PC ? PC->GetViewTarget() : nullptr;
+		const float Distance = Viewer ? GetDistanceTo(Viewer) : 0.f;
+		AnimationTime += DeltaSeconds;
+		if (Distance < 4000.f || (Distance < 9500.f && AnimationTime >= .09f))
+		{
+			HorrorArt::AnimateAnimal(Rig, GetVelocity().Size2D(), FMath::Min(.12f, AnimationTime), bGrazing);
+			AnimationTime = 0.f;
+		}
+		if (Distance < 1900.f)
+		{
+			const bool bBig = Kind == EAnimalKind::Elk || Kind == EAnimalKind::Deer;
+			const FVector Feet = GetActorLocation() - FVector(0.f, 0.f, HorrorArt::AnimalCapsuleHalfHeight(Kind));
+			HorrorArt::TickFootsteps(this, StepDistance, GetVelocity().Size2D(), DeltaSeconds, FMath::Max(Rig.StrideLength * 0.5f, 30.f),
+				HorrorArt::AnimalStepSfx(Kind), Feet, bBig ? 0.7f : 0.4f, bBig ? 1800.f : 1200.f, Kind == EAnimalKind::Elk ? 0.85f : 1.15f);
+		}
 	}
 	if (!HasAuthority())
 	{
@@ -134,7 +148,7 @@ void AWildAnimal::Tick(float DeltaSeconds)
 	ThinkTimer -= DeltaSeconds;
 	if (ThinkTimer <= 0.f)
 	{
-		ThinkTimer = 0.4f;
+		ThinkTimer = FMath::FRandRange(.37f, .52f);
 		Think();
 	}
 }
@@ -144,6 +158,7 @@ bool AWildAnimal::FindThreat(FVector& OutLocation, float& OutDistance) const
 	OutDistance = TNumericLimits<float>::Max();
 	for (TActorIterator<AHorrorCharacter> It(GetWorld()); It; ++It)
 	{
+		if (It->IsInCar() && Kind == EAnimalKind::Deer && It->GetDistanceTo(this) > 1050.f) continue;
 		const float D = FVector::Dist2D(It->GetActorLocation(), GetActorLocation());
 		if (D < OutDistance)
 		{
@@ -176,7 +191,8 @@ void AWildAnimal::Scare(const FVector& From)
 	WatchTarget = From;
 	SetMode(EMode::Flee, FMath::FRandRange(5.f, 8.f));
 	const FVector Away = (GetActorLocation() - From).GetSafeNormal2D();
-	MoveTo(ClampToMap(GetActorLocation() + Away * 3000.f), 200.f);
+	Home = ClampToMap(GetActorLocation() + Away * 3000.f);
+	MoveTo(Home, 200.f);
 }
 
 void AWildAnimal::SetMode(EMode NewMode, float Duration)
@@ -214,6 +230,13 @@ void AWildAnimal::Think()
 		return;
 	}
 
+	// A herd lifts its heads together before bolting. The impostor stays behind.
+	if (Kind == EAnimalKind::Deer && bThreat && ThreatDist < 2650.f && Mode != EMode::Flee)
+	{
+		WatchTarget = Threat;
+		if (Mode != EMode::Watch) SetMode(EMode::Watch, 3.f);
+		return;
+	}
 	// Волки: увидели людей издали — встают и смотрят, иногда воют
 	if (Kind == EAnimalKind::Wolf && bThreat && ThreatDist < 3500.f)
 	{
@@ -248,7 +271,7 @@ void AWildAnimal::Think()
 		return;
 	}
 	SetMode(EMode::Wander, FMath::FRandRange(6.f, 12.f));
-	const float Range = Kind == EAnimalKind::Rabbit ? 700.f : 1500.f;
+	const float Range = Kind == EAnimalKind::Deer ? 420.f : (Kind == EAnimalKind::Rabbit ? 700.f : 1500.f);
 	const FVector Dir = FRotator(0.f, FMath::FRandRange(0.f, 360.f), 0.f).Vector();
 	MoveTo(ClampToMap(Home + Dir * FMath::FRandRange(Range * 0.3f, Range)), 120.f);
 }

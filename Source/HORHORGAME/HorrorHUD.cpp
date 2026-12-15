@@ -122,7 +122,16 @@ void AHorrorHUD::SetupAutoShot()
 			}
 		}
 	}, FMath::Max(ShotTime - 0.4f, 0.1f), false);
-	GetWorldTimerManager().SetTimer(FaceHandle, [Path]()
+	// Measure the last few seconds of an automated shot, excluding startup.
+	struct FShotSample { double Time = 0; uint64 Frame = 0; };
+	const auto Sample = MakeShared<FShotSample>();
+	FTimerHandle SampleHandle;
+	GetWorldTimerManager().SetTimer(SampleHandle, [Sample]()
+	{
+		Sample->Time = FPlatformTime::Seconds();
+		Sample->Frame = GFrameCounter;
+	}, FMath::Max(.01f, ShotTime - 3.f), false);
+	GetWorldTimerManager().SetTimer(FaceHandle, [Path, Sample]()
 	{
 		FScreenshotRequest::RequestScreenshot(Path, true, false);
 		// Рядом со снимком — короткий отчёт (в Shipping нет логов)
@@ -137,10 +146,26 @@ void AHorrorHUD::SetupAutoShot()
 			{
 				Players = GS->PlayerArray.Num();
 			}
-			const FString Report = FString::Printf(TEXT("NetMode=%s\nMap=%s\nPlayers=%d\nInCar=%d\nSeat=%d\nPawnAt=%s\n"),
+			FString Report = FString::Printf(TEXT("NetMode=%s\nMap=%s\nPlayers=%d\nInCar=%d\nSeat=%d\nPawnAt=%s\n"),
 				Modes[FMath::Clamp(Mode, 0, 3)], W ? *W->GetMapName() : TEXT("?"), Players,
 				Me && Me->IsInCar() ? 1 : 0, Me ? Me->GetCarSeat() : -1,
 				Me ? *Me->GetActorLocation().ToString() : TEXT("-"));
+			const double Seconds = FPlatformTime::Seconds() - Sample->Time;
+			if (Sample->Time > 0 && Seconds > 0)
+			{
+				Report += FString::Printf(TEXT("AvgFPS=%.1f\nSeconds=%.2f\n"), (GFrameCounter - Sample->Frame) / Seconds, Seconds);
+			}
+			if (const AGameStateBase* GS = W ? W->GetGameState() : nullptr)
+			{
+				for (APlayerState* State : GS->PlayerArray)
+				{
+					if (const auto* Voice = Cast<AHorrorPlayerState>(State))
+					{
+						Report += FString::Printf(TEXT("Player%d Packets=%d Clips=%d Echoes=%d\n"),
+							Voice->GetPlayerId(), Voice->ReceivedPackets, Voice->EchoCount(), Voice->HeardEchoes);
+					}
+				}
+			}
 			FFileHelper::SaveStringToFile(Report, *FPaths::ChangeExtension(Path, TEXT("txt")));
 		}
 	}, ShotTime, false);
@@ -155,7 +180,7 @@ void AHorrorHUD::SetupAutoShot()
 
 void AHorrorHUD::SetupFog()
 {
-	// Густой туман — классика PS1-хорроров и скрывает дальность прорисовки.
+	// Оставляем ближний план читаемым в свете фар.
 	UWorld* World = GetWorld();
 	if (!World)
 	{
@@ -175,9 +200,9 @@ void AHorrorHUD::SetupFog()
 	if (Fog && Fog->GetComponent())
 	{
 		UExponentialHeightFogComponent* FogComp = Fog->GetComponent();
-		FogComp->SetFogDensity(0.08f);
+		FogComp->SetFogDensity(0.048f);
 		FogComp->SetFogHeightFalloff(0.05f);
-		FogComp->SetStartDistance(0.f);
+		FogComp->SetStartDistance(380.f);
 	}
 }
 
@@ -312,12 +337,33 @@ void AHorrorHUD::DrawHUD()
 		return;
 	}
 
+	if (MyState)
+	{
+		const FString Mic = MyState->MicFailed() ? TEXT("V  Нет микрофона") :
+			(MyState->MicEnabled() ? (MyState->Speaking() ? TEXT("V  Говорите") : TEXT("V  Микрофон вкл.")) : TEXT("V  Микрофон выкл."));
+		const FString Status = Mic + (MyState->EchoEnabled() ? TEXT("     B  Подражание вкл.") : TEXT("     B  Подражание выкл."));
+		const FVector2D Size = Measure(Status, .78f * S);
+		const float X = Canvas->ClipX - Size.X - 24.f * S;
+		Panel(X - 9.f * S, 56.f * S, Size.X + 18.f * S, Size.Y + 12.f * S, .65f);
+		Text(Status, X, 62.f * S, MyState->Speaking() ? HudFire : HudDim, .78f * S, false);
+	}
 	DrawObjective(Story);
 	DrawMeters(Character);
 	DrawStoryMeters(Character, Story);
 	DrawPrompt(Character, Story);
 	DrawSubtitles(Story);
 	DrawChapterCard(Story);
+	if (Character->HasBeam())
+	{
+		for (TActorIterator<ASkinwalker> It(GetWorld()); It; ++It)
+		{
+			if (!It->GetBeamTicks() || Character->GetDistanceTo(*It) > 2700.f) continue;
+			const float Y = Canvas->ClipY*.57f;
+			TextCentered(TEXT("Держите оба луча на нём"), Y, HudFire, S);
+			Bar(Canvas->ClipX*.5f - 112.f*S, Y + 28.f*S, 224.f*S, 5.f*S, It->GetBeamTicks()/8.f, HudFire, false);
+			break;
+		}
+	}
 
 	switch (Character->GetSurvivorState())
 	{
@@ -335,12 +381,12 @@ void AHorrorHUD::DrawHUD()
 	}
 
 	// Подсказка по управлению в начале
-	if (GetWorld()->GetTimeSeconds() < 30.f && (!Story || Story->Stage == EStoryStage::Drive))
+	if (!Character->IsInCar() && GetWorld()->GetTimeSeconds() < 16.f && (!Story || Story->Stage == EStoryStage::Drive))
 	{
 		const FString Keys = TEXT("WASD — идти   Shift — бег   F — фонарик   E — действие   Esc — меню");
 		const FVector2D Size = Measure(Keys, 0.9f * S);
-		Panel((Canvas->ClipX - Size.X) * 0.5f - 14.f * S, 18.f * S, Size.X + 28.f * S, Size.Y + 12.f * S, 0.45f);
-		Text(Keys, (Canvas->ClipX - Size.X) * 0.5f, 24.f * S, HudDim, 0.9f * S, false);
+		Panel(Canvas->ClipX - Size.X - 32.f * S, 18.f * S, Size.X + 28.f * S, Size.Y + 12.f * S, 0.45f);
+		Text(Keys, Canvas->ClipX - Size.X - 18.f * S, 24.f * S, HudDim, 0.9f * S, false);
 	}
 }
 
@@ -464,6 +510,27 @@ void AHorrorHUD::DrawCrosshair(bool bActive)
 void AHorrorHUD::DrawPrompt(const AHorrorCharacter* Character, const AHorrorGameState* Story)
 {
 	const AHorrorCharacter::FInteractPrompt Prompt = Character->GetInteractPrompt();
+	if (Character->IsInCar())
+	{
+		const float Unit = UI();
+		const bool bDriver = Character->GetCarSeat() == 0;
+		const float Left = Canvas->ClipX - 258.f * Unit;
+		const float Top = Canvas->ClipY - (bDriver ? 120.f : 64.f) * Unit;
+		Panel(Left, Top, 240.f * Unit, Canvas->ClipY - Top - 20.f * Unit, 0.72f);
+		auto Hint = [&](float Row, const FString& Key, const FString& Action)
+		{
+			const float Line = Top + (10.f + Row * 28.f) * Unit;
+			Text(Key, Left + 14.f * Unit, Line, HudFire, 0.95f * Unit);
+			Text(Action, Left + 83.f * Unit, Line, HudText, 0.95f * Unit);
+		};
+		if (bDriver)
+		{
+			Hint(0, TEXT("W / S"), TEXT("Газ / тормоз"));
+			Hint(1, TEXT("A / D"), TEXT("Поворот"));
+		}
+		Hint(bDriver ? 2 : 0, TEXT("E"), TEXT("Выйти"));
+		return;
+	}
 	DrawCrosshair(Prompt.IsSet() && Prompt.bEnabled);
 	if (!Prompt.IsSet())
 	{
@@ -485,6 +552,7 @@ void AHorrorHUD::DrawPrompt(const AHorrorCharacter* Character, const AHorrorGame
 	const float KeyH = TextSize.Y + 8.f * S;
 	const float Total = KeyW + 12.f * S + TextSize.X;
 	const float X = (Canvas->ClipX - Total) * 0.5f;
+	Panel(X - 10.f * S, Y - 12.f * S, Total + 20.f * S, KeyH + 16.f * S, 0.78f);
 	DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.6f), X - 2.f, Y - 6.f * S, KeyW + 4.f, KeyH + 4.f);
 	DrawRect(FLinearColor(0.9f, 0.88f, 0.82f, 0.95f), X, Y - 4.f * S, KeyW, KeyH);
 	Text(Key, X + 9.f * S, Y - 4.f * S + (KeyH - KeySize.Y) * 0.5f, FLinearColor(0.05f, 0.05f, 0.06f), 0.95f * S, false);
@@ -502,15 +570,15 @@ void AHorrorHUD::DrawMeters(const AHorrorCharacter* Character)
 	const USurvivalComponent* Survival = Character->GetSurvival();
 	const float S = UI();
 	const float X = 30.f * S;
-	const float W = 230.f * S;
+	const float W = 268.f * S;
 	const float H = 9.f * S;
 	float Y = Canvas->ClipY - 92.f * S;
 
 	const float Cold = Survival->GetColdAlpha();
 	const float Sanity = Survival->GetSanity() / 100.f;
-	Panel(X - 14.f * S, Y - 32.f * S, W + 28.f * S, 100.f * S, 0.4f);
+	Panel(X - 14.f * S, Y - 32.f * S, W + 28.f * S, 100.f * S, 0.68f);
 
-	Text(TEXT("Холод"), X, Y - 24.f * S, HudDim, 0.85f * S, false);
+	Text(FString::Printf(TEXT("Холод  %d%%"), FMath::RoundToInt(Cold * 100.f)), X, Y - 24.f * S, HudDim, 0.85f * S, false);
 	if (Survival->bNearHeat)
 	{
 		const FString Warm = TEXT("тепло");
@@ -524,7 +592,7 @@ void AHorrorHUD::DrawMeters(const AHorrorCharacter* Character)
 	Bar(X, Y, W, H, Cold, HudCold, Cold > 0.75f && !Survival->bNearHeat);
 
 	Y += 42.f * S;
-	Text(TEXT("Рассудок"), X, Y - 24.f * S, HudDim, 0.85f * S, false);
+	Text(FString::Printf(TEXT("Рассудок  %d%%"), FMath::RoundToInt(Sanity * 100.f)), X, Y - 24.f * S, HudDim, 0.85f * S, false);
 	if (Sanity < 0.3f)
 	{
 		const FString Mad = TEXT("не верь глазам");

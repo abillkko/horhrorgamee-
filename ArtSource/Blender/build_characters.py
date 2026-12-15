@@ -1,5 +1,5 @@
 """
-HORHORGAME — персонажи и звери из отдельных жёстких частей (как в играх PS1).
+HORHORGAME — персонажи и звери из отдельных жёстких частей.
 
 Запуск (без окна):
   blender --background --factory-startup --python ArtSource/Blender/build_characters.py
@@ -101,6 +101,7 @@ class Part(BA.Builder):
         """Трубка по точкам с эллиптическим сечением.
         radii[i]: r | (ru, rv) | ((ru_перед, ru_зад), rv); ru — вдоль опорного направления
         (вперёд для вертикальных трубок, вверх для горизонтальных), rv — вбок. r = 0 — острый конец."""
+        segs *= 2
         pts = [V(p) for p in pts]
         n = len(pts)
         rings = []
@@ -147,7 +148,7 @@ class Part(BA.Builder):
         m = (Matrix.Translation(V(center)) @ (rot or Matrix.Identity(4))
              @ Matrix.Diagonal(V((radii[0], radii[1], radii[2], 1.0))))
         faces = self.track(lambda: bmesh.ops.create_uvsphere(
-            self.bm, u_segments=segs, v_segments=rings, radius=1.0, matrix=m))
+            self.bm, u_segments=segs * 2, v_segments=rings + 3, radius=1.0, matrix=m))
         self.paint(faces, mat, **kw)
         return faces
 
@@ -225,6 +226,12 @@ def build_player():
         b.box((0.163, s * 0.1, 1.3), (0.014, 0.04, 0.24), "MI_Plain", tint=shade(PACK, 0.6))  # лямка
         b.box((0.02, s * 0.11, 1.475), (0.27, 0.045, 0.03), "MI_Plain", tint=shade(PACK, 0.6))
     b.box((0.165, 0.0, 1.28), (0.012, 0.018, 0.44), "MI_Plain", tint=BLACK)
+    for i in range(6):
+        z = 1.09 + i * .059
+        b.blob((.175, 0, z), (.004, .006, .006), "MI_Plain", tint=(.48, .38, .23))
+    for side in (-1, 1):
+        b.box((.173, side * .1, 1.345), (.008, .041, .025), "MI_Plain", tint=(.72, .74, .65))
+        b.loft([(-.235, side * .11, 1.0), (-.235, side * .135, 1.0)], [.065]*2, "MI_Plain", tint=BLACK)
     b.loft([(-0.225, 0, 1.03), (-0.24, 0, 1.2), (-0.235, 0, 1.36), (-0.22, 0, 1.45)],
            [((0.08, 0.09), 0.14), ((0.09, 0.1), 0.15), ((0.085, 0.095), 0.145), ((0.06, 0.07), 0.12)],
            "MI_Plain", segs=8, tint=PACK, jitter=0.05, snow=snow_up(0.6))
@@ -239,13 +246,15 @@ def build_player():
     b = Part("SM_Player_Head", head)
     b.loft([(0, 0, 1.5), (0, 0, 1.6)], [((0.105, 0.1), 0.1)] * 2, "MI_Plain", segs=10, tint=SCARF, jitter=0.08)
     b.blob((0.04, 0, 1.665), (0.095, 0.085, 0.115), "MI_Plain", segs=10, rings=8, tint=SKIN)
-    b.cone((0.142, 0, 1.655), 0.02, 0.004, 0.045, 5, "MI_Plain", rot=Matrix.Rotation(math.radians(90), 4, 'Y'),
-           tint=shade(SKIN, 0.85))
-    for s in (-1, 1):
-        b.box((0.127, s * 0.036, 1.688), (0.012, 0.024, 0.013), "MI_Plain", tint=BLACK)
-        b.box((0.128, s * 0.037, 1.708), (0.012, 0.032, 0.008), "MI_Plain", tint=(0.08, 0.05, 0.03))
-    b.box((0.128, 0, 1.617), (0.01, 0.035, 0.006), "MI_Plain", tint=(0.2, 0.08, 0.07))
-    b.box((0.1, 0, 1.757), (0.03, 0.12, 0.025), "MI_Plain", tint=(0.1, 0.06, 0.04))  # чёлка
+    # Double-lens glacier goggles, seals and knitted face covering.
+    for side in (-1, 1):
+        for x, size, color in [(0.122, 1, BLACK), (0.134, .84, (.035, .079, .104))]:
+            b.blob((x, side * .043, 1.696), (.026, .054 * size, .038 * size),
+                   "MI_Plain", tint=color)
+        b.blob((.155, side * .043, 1.71), (.002, .026, .003), "MI_Plain", tint=(.35,.49,.56))
+    for i in range(5):
+        b.blob((.057, 0, 1.57 + i * .02), (.093, .097, .036), "MI_Plain",
+               tint=shade(SCARF, .75 + i * .06))
     hood_c, hood_r = V((-0.045, 0, 1.71)), V((0.15, 0.14, 0.165))
     b.blob(hood_c, hood_r, "MI_Parka", segs=10, rings=8, snow=snow_up(0.55))
     b.loft([(-0.17, 0, 1.6), (-0.19, 0, 1.68)], [((0.04, 0.03), 0.07)] * 2, "MI_Parka", segs=6, tint=PARKA_DARK)
@@ -394,6 +403,19 @@ def build_skinwalker():
             row.append(p + out + V((0, 0, -drop)))
         grid.append(row)
     b.sheet(grid, "MI_Skin", tint=CLOAK, jitter=0.18)
+    for side in (-1, 1):
+        for i in range(15):
+            t = .56 + .028*i
+            P,u,v = frame(t)
+            rf,rb,rs = radius_at(t)
+            start = P + v*(side*rs*.9) - u*.03
+            tip = start - u*(.12+.055*math.sin(i)) + v*(side*.114) - V((.056,0,.28+.13*math.cos(i*2)))
+            b.loft([start, start.lerp(tip,.35)+v*side*.05, tip],
+                   [.036,(.029,.048),0],"MI_Skin",segs=4,tint=shade(CLOAK,1+.3*math.sin(i)))
+    for j in range(1,cols-1):
+        p = grid[-1][j]
+        b.loft([grid[-2][j],p,p + V((-.06,.042*math.sin(j),-.1-.085*math.cos(j)))],
+               [.028,.017,0],"MI_Skin",segs=4,tint=CLOAK)
     for k in range(7):
         a = math.radians(110 + k * 140 / 6)
         P, u, v = frame(0.93)
@@ -408,36 +430,72 @@ def build_skinwalker():
     b.blob((0.62, 0, 2.08), (0.11, 0.085, 0.095), "MI_Bone", segs=10, rings=7, tint=BONE, jitter=0.05)
     b.loft([(0.66, 0, 2.065), (0.76, 0, 2.045), (0.86, 0, 2.005), (0.935, 0, 1.975)],
            [(0.075, 0.068), (0.064, 0.058), (0.05, 0.044), (0.034, 0.03)], "MI_Bone", segs=8, tint=BONE, jitter=0.05)
-    b.box((0.94, 0, 1.978), (0.012, 0.04, 0.03), "MI_Plain", tint=BLACK)
-    b.box((0.8, 0, 2.06), (0.12, 0.03, 0.012), "MI_Plain", tint=shade(BONE, 0.45))  # трещина
+    # Twin neck tendons and a ragged mane merging into the shoulders.
+    for sign in (-1, 1):
+        for k in range(5):
+            y = sign*(.042+.009*k)
+            b.loft([(.408,y*1.55,1.833),(.478,y*1.21,1.925),(.61,y,2.039)],
+                   [.019,.009,.016],"MI_Skin",segs=5,tint=shade(HIDE,1+.15*k))
+        for i in range(26):
+            a = i*2.39996
+            p = V((.556+.032*math.cos(a),sign*(.043+.051*abs(math.sin(a))),2.09+.05*math.sin(a)))
+            tip = p + V((-.21-.095*math.sin(a),sign*(.09+.055*math.cos(a)), -.2-.14*abs(math.sin(3*a))))
+            b.loft([p,p.lerp(tip,.34)+V((-.026,sign*.023,.026)),tip],
+                   [.013,(.008,.019),0],"MI_Skin",segs=3,tint=shade(HIDE,.57+.22*math.sin(a)))
+    # Broken nasal bridge, orbit rims, dark palate and uneven teeth.
+    b.blob((.807, 0, 1.983), (.121,.045,.024), "MI_Plain", tint=(.038,.009,.007))
     for s in (-1, 1):
-        b.blob((0.69, s * 0.068, 2.1), (0.036, 0.026, 0.032), "MI_Plain", tint=BLACK)
-        b.blob((0.708, s * 0.072, 2.1), (0.017, 0.015, 0.017), "MI_Glow", segs=6, rings=4, tint=EYE_GLOW)
-        for k, x in enumerate((0.72, 0.77, 0.82, 0.87)):
-            y = s * (0.05 - (x - 0.72) * 0.17)
-            b.spike((x, y, 1.985), (x + 0.004, y, 1.945 - (k % 2) * 0.012), 0.009, "MI_Bone", segs=4, tint=BONE)
-        beam = [(0.6, s * 0.05, 2.15), (0.57, s * 0.13, 2.3), (0.53, s * 0.21, 2.45), (0.52, s * 0.26, 2.6),
-                (0.55, s * 0.28, 2.72)]
-        b.loft(beam, [0.03, 0.025, 0.02, 0.015, 0.0], "MI_Bone", segs=6, tint=ANTLER, jitter=0.05)
-        for i, (dx, dz) in ((1, (0.15, 0.17)), (2, (0.14, 0.15)), (3, (0.1, 0.12))):
-            p = V(beam[i])
-            b.loft([p, p + V((dx * 0.55, s * 0.02, dz * 0.5)), p + V((dx, s * 0.035, dz))],
-                   [0.016, 0.01, 0.0], "MI_Bone", segs=5, tint=ANTLER)
-        p = V((0.59, s * 0.08, 2.2))
-        b.loft([p, p + V((0.1, s * 0.02, 0.04)), p + V((0.17, s * 0.03, 0.11))], [0.016, 0.01, 0.0], "MI_Bone",
-               segs=5, tint=ANTLER)
-        for k in range(3):
-            y = s * (0.03 + k * 0.03)
-            b.loft([(0.56, y, 2.13), (0.47, y * 1.2, 2.0), (0.43, y * 1.4, 1.84 - k * 0.04)],
-                   [((0.008, 0.008), 0.03), ((0.008, 0.008), 0.028), ((0.006, 0.006), 0.018)],
-                   "MI_Skin", segs=4, tint=CLOAK, jitter=0.15)
+        b.blob((.933,s*.019,1.992),(.022,.013,.022),"MI_Plain",tint=BLACK)
+        b.loft([(.634,s*.055,2.135),(.694,s*.084,2.149),(.75,s*.067,2.117),
+                (.79,s*.048,2.075),(.91,s*.029,2.019)],
+               [.023,.027,.019,.012,.004],"MI_Bone",ref=(0,0,1),tint=BONE)
+        b.loft([(.612,s*.049,2.056),(.67,s*.098,2.052),(.733,s*.081,2.065),(.807,s*.039,2.038)],
+               [.024,.017,.012,.005],"MI_Bone",ref=(0,0,1),tint=BONE)
+        b.blob((.703,s*.075,2.095),(.046,.028,.041),"MI_Plain",tint=BLACK)
+        b.blob((.744,s*.084,2.091),(.009,.009,.014),"MI_Glow",segs=6,rings=5,tint=EYE_GLOW)
+        for k in range(10):
+            x = .724 + .021*k
+            y = s*(.051-.003*k)
+            tip = 1.951 - (.049 if k in (1,7) else .011*math.sin(4*k+s))
+            b.loft([(x,y,1.987),(x+.004,y,1.966),(x-.008,y*.94,tip)],
+                   [.011,.007,0],"MI_Bone",segs=4,tint=BONE)
+        # Asymmetric crown with a broken tine and hanging strips of hide.
+        beam = [V((x, s*y, z)) for x,y,z in [(.595,.056,2.142),(.545,.126,2.27),
+                (.45,.266,2.405),(.382,.40,2.51),(.388,.49,2.655),(.47,.505,2.81 if s>0 else 2.719)]]
+        b.loft(beam,[.039,.032,.028,.021,.015,.0 if s>0 else .012],"MI_Bone",ref=(1,0,0),tint=ANTLER)
+        # Grooves around the pedicles and forked tips.
+        for j in range(7):
+            t = .08+j*.062
+            p = beam[0].lerp(beam[1],t)
+            normal = (beam[1]-beam[0]).normalized()
+            r = .042-.001*j
+            b.loft([p-normal*.004,p,p+normal*.004],[r-.004,r,r-.004],"MI_Bone",
+                   segs=8,tint=shade(ANTLER,.77+.17*math.sin(j)))
+        fork = beam[3]
+        b.loft([fork,fork+V((-.075,s*.053,.051)),fork+V((-.12,s*.076,.165)),
+                fork+V((-.093,s*.08,.275 if s<0 else .213))],
+               [.018,.016,.011,0],"MI_Bone",segs=6,tint=ANTLER)
+        for i in range(1,5):
+            p = beam[i]
+            h = .145+.041*math.sin(i*3.5+s)
+            b.loft([p,p+V((.084,s*.008,h*.22)),p+V((.129,s*.025,h*.62)),p+V((.165,s*.012,h))],
+                   [.021,.015,.009,0],"MI_Bone",segs=5,ref=(0,1,0),tint=ANTLER)
+            if (i+s)%3 == 0:
+                b.loft([p,p+V((-.08,s*.006,-.168)),p+V((-.074,s*.034,-.3))],
+                       [(.015,.012),(.004,.019),0],"MI_Skin",segs=4,tint=CLOAK)
+        for k in range(12):
+            a = k*2.4
+            y = s*(.043+.057*abs(math.sin(a)))
+            b.loft([(.597,y,2.145),(.48+.04*math.cos(a),y*1.38,1.992),
+                    (.407+.067*math.sin(a),y*1.62,1.75+.145*math.cos(a))],
+                   [.019,(.012,.026),0],"MI_Skin",segs=4,tint=shade(CLOAK,.65+.3*math.cos(a)))
     b.finish()
 
     b = Part("SM_Skinwalker_Jaw", jaw)
     b.loft([(0.64, 0, 2.0), (0.75, 0, 1.97), (0.88, 0, 1.945)],
            [((0.025, 0.025), 0.055), ((0.02, 0.02), 0.045), ((0.015, 0.015), 0.028)], "MI_Bone", segs=6, tint=BONE)
     for s in (-1, 1):
-        for x in (0.74, 0.79, 0.84):
+        for x in (.719,.739,.762,.781,.802,.823,.844,.864):
             y = s * (0.038 - (x - 0.74) * 0.12)
             b.spike((x, y, 1.975), (x - 0.003, y, 2.01), 0.008, "MI_Bone", segs=4, tint=BONE)
     b.finish()
@@ -452,12 +510,19 @@ def build_skinwalker():
     b.blob((0.465, 0.3, 1.33), (0.045, 0.045, 0.05), "MI_Bone", tint=shade(BONE, 0.7))
     b.loft([(0.47, 0.3, 1.33), (0.51, 0.305, 1.1), (0.55, 0.31, 0.86)], [0.045, 0.04, 0.03], "MI_Skin",
            segs=8, ref=(1, 0, 0), tint=HIDE, ao=ao_low(0.8, 1.3))
+    for j in range(6):
+        a = math.tau*j/6
+        radial = V((math.cos(a),math.sin(a),0))
+        b.loft([el+radial*.04,V((.504,.304,1.19))+radial*.054,
+                V((.533,.308,.984))+radial*.038,V((.564,.31,.809))+radial*.025],
+               [.009,.014,.006,.004],"MI_Skin",segs=4,tint=shade(HIDE,.77+.13*j))
     b.blob((0.565, 0.31, 0.8), (0.03, 0.045, 0.055), "MI_Skin", tint=shade(HIDE, 0.85))
     for dy in (-0.03, -0.01, 0.01, 0.03):
         y = 0.31 + dy
-        b.loft([(0.57, y, 0.77), (0.58, y, 0.66), (0.6, y, 0.57), (0.64, y, 0.52)], [0.012, 0.01, 0.008, 0.007],
+        tip = V((.64+dy, y+dy*1.8, .492+abs(dy)*2))
+        b.loft([(.57,y,.77),(.578,y+dy,.665),(.62+dy,y+dy*1.6,.594),tip], [.014,.012,.011,.009],
                "MI_Skin", segs=5, ref=(1, 0, 0), tint=shade(HIDE, 0.8))
-        b.loft([(0.64, y, 0.52), (0.69, y, 0.5), (0.73, y, 0.47)], [0.009, 0.006, 0.0], "MI_Bone", segs=5,
+        b.loft([tip,tip+V((.058,0,-.032)),tip+V((.097,0,-.013))], [.012,.007,.0], "MI_Bone", segs=5,
                tint=(0.3, 0.28, 0.24))
     b.loft([(0.57, 0.275, 0.79), (0.6, 0.265, 0.72), (0.63, 0.262, 0.68)], [0.012, 0.009, 0.0], "MI_Bone",
            segs=5, tint=(0.3, 0.28, 0.24))
@@ -529,6 +594,15 @@ def build_quadruped(name, Q):
                    segs=8, rings=6, tint_fn=coat)
     if Q.get("hump"):
         b.blob((0.3 * L, 0, body_z + H * 0.45), (0.22 * L, 0.32 * W, 0.22 * H), "MI_Plain", tint=fur, jitter=0.05)
+    if name == "SM_Fawn":
+        # Pale, staggered markings following the flank.
+        for side in (-1,1):
+            for row in range(2):
+                for j in range(7):
+                    x = L*(-.283+.079*j+.032*row)
+                    z = (.116+.173*row+.027*math.cos(j*4))*H
+                    y = W*.486*math.sqrt(1-(z/(H*.5))**2)
+                    b.blob((x,side*y,body_z+z),(.017,.013,.016),"MI_Plain",segs=4,rings=3,tint=belly)
     Q["tail"](b, V((-0.5 * L, 0, body_z + 0.02)))
     b.finish()
 
@@ -548,6 +622,23 @@ def build_quadruped(name, Q):
     for s in (-1, 1):
         e = hp + V((HL * 0.28, s * HW * 0.4, HH * 0.18))
         b.blob(e, (max(0.012, 0.07 * HW),) * 3, "MI_Plain", segs=6, rings=4, tint=BLACK)
+    if name in ("SM_Deer","SM_Doe","SM_Fawn"):
+        for side in (-1,1):
+            p = hp+V((-.05*HL,side*.35*HW,.3*HH))
+            reach = .114 if name=="SM_Fawn" else .14
+            b.loft([p,p+V((.012,side*reach*.57,reach*.25)),p+V((0,side*reach,reach*.49))],
+                   [.006,(.012,.026),0],"MI_Plain",segs=6,ref=(1,0,0),tint=(.26,.132,.085))
+            b.blob(hp+V((.987*HL,side*HW*.094,-.109*HH)),(.008,.009,.006),
+                   "MI_Plain",segs=4,rings=3,tint=(.012,.008,.005))
+    if name in ("SM_Deer","SM_Doe"):
+        b.loft([neck_base + V((.1,0,-.048)), hp + V((.056,0,-.097)), hp+V((.194,0,-.078))],
+               [(.052,.069),(.042,.06),(.016,.029)],"MI_Plain",tint=(.74,.63,.47))
+        for side in (-1,1):
+            eye = hp + V((HL*.28,side*HW*.4,HH*.18))
+            b.blob(eye+V((-.009,side*.001,.016)),(.039,.016,.011),"MI_Plain",tint=(.69,.55,.36))
+            b.blob(eye+V((.005,side*.011,.004)),(.004,.003,.004),"MI_Plain",segs=4,rings=3,tint=(.8,.84,.78))
+            b.loft([hp+V((.07,side*.061,-.04)), hp+V((.176,side*.049,-.052)), hp+V((.302,side*.031,-.061))],
+                   [.02,.014,.006],"MI_Plain",tint=shade(fur,.48))
     Q["ears"](b, hp, HL, HW, HH)
     if Q.get("antlers"):
         Q["antlers"](b, hp, HL, HW, HH)
@@ -626,17 +717,25 @@ def build_animals():
 
     def deer_antlers(b, hp, HL, HW, HH):
         for s in (-1, 1):
-            antler_branch(b, hp + V((0.0, s * 0.05, 0.4 * HH)), s, 1.0, (1, 2, 3), (0.72, 0.65, 0.52))
+            antler_branch(b, hp + V((0.0, s * 0.05, 0.4 * HH)), s, 1.13 if s>0 else 1.06, (1, 2, 3), (0.72, 0.65, 0.52))
 
     def deer_tail(b, rump):
         b.blob(rump + V((-0.01, 0, 0.0)), (0.05, 0.1, 0.11), "MI_Plain", segs=6, rings=4, tint=(0.85, 0.82, 0.76))
         b.blob(rump + V((-0.03, 0, 0.04)), (0.04, 0.035, 0.07), "MI_Plain", segs=6, rings=4, tint=deer_fur)
 
-    build_quadruped("SM_Deer", dict(
+    stag = dict(
         len=1.05, w=0.38, h=0.44, leg=0.78, leg_d=0.075, neck_len=0.52, neck_ang=60, neck_r=((0.13, 0.11), (0.08, 0.07)),
         head=(0.34, 0.17, 0.19), fur=deer_fur, belly=(0.82, 0.76, 0.66), muzzle=(0.3, 0.2, 0.13),
         ears=ears_wide(0.14, deer_fur), antlers=deer_antlers, tail=deer_tail, hoof=(0.1, 0.08, 0.06),
-        back=shade(deer_fur, 0.8)))
+        back=shade(deer_fur, 0.8), legs=(.214,.13,.079))
+    build_quadruped("SM_Deer", stag)
+    doe = dict(stag, len=.98, w=.33, h=.392, leg=.746, leg_d=.064, neck_ang=55, neck_len=.491,
+               neck_r=((.113,.092),(.069,.064)),head=(.30,.157,.178), fur=(.49,.32,.205),
+               antlers=None, ears=ears_wide(.155,(.45,.291,.178)))
+    build_quadruped("SM_Doe", doe)
+    build_quadruped("SM_Fawn", dict(doe,len=.724,w=.26,h=.313,leg=.573,leg_d=.053,
+                    neck_len=.316, neck_r=((.084,.067),(.058,.053)),head=(.209,.133,.157),
+                    fur=(.62,.338,.156),back=(.43,.211,.078),ears=ears_wide(.121,(.55,.32,.178))))
 
     elk_fur = (0.27, 0.19, 0.12)
 

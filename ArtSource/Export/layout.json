@@ -14164,7 +14164,7 @@
   "MI_CarPaint": "T_Metal",
   "MI_Plain": "T_White",
   "MI_Glow": "T_White",
-  "MI_Parka": "T_White",
+  "MI_Parka": "T_Canvas",
   "MI_Skin": "T_Bark",
   "MI_Bone": "T_Rock"
  },
@@ -14191,7 +14191,8 @@
    "MI_Roof",
    "MI_Brick",
    "MI_Door",
-   "MI_Glow"
+   "MI_Glow",
+   "MI_Plain"
   ],
   "SM_HouseB": [
    "MI_Planks",

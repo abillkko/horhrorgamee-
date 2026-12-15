@@ -7,6 +7,7 @@
 #include "StoryText.h"
 #include "Brushes/SlateColorBrush.h"
 #include "IPAddress.h"
+#include "Engine/NetDriver.h"
 #include "SocketSubsystem.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -211,7 +212,8 @@ TSharedRef<SWidget> SHorrorMenu::MakeHomePage(const FString& Message)
 				"Дед Семён позвал внуков по рации в свою хижину за посёлком Чёрный Перевал. "
 				"Посёлок пуст. На снегу следы, которые начинаются босыми ногами и кончаются копытами.\n\n"
 				"В лесу живёт тот, кто носит шкуры: он надевает облик забранных — людей и зверей — "
-				"и говорит их голосами. Держитесь вместе. Не отвечайте голосам из темноты."), 16, DimColor)
+				"и говорит их голосами. Если стадо бежит, не подходите к тому, кто остался.\n\n"
+				"V — микрофон. B — подражание. При включённом подражании игра делится короткими фразами с участниками матча."), 16, DimColor)
 		];
 		if (!Message.IsEmpty())
 		{
@@ -238,10 +240,13 @@ TSharedRef<SWidget> SHorrorMenu::MakeHomePage(const FString& Message)
 		}
 		if (Owner.IsValid() && Owner->GetNetMode() == NM_ListenServer)
 		{
+			UNetDriver* Driver = Owner->GetWorld()->GetNetDriver();
+			const TSharedPtr<const FInternetAddr> Addr = Driver ? Driver->GetLocalAddr() : nullptr;
+			const int32 Port = Addr.IsValid() ? Addr->GetPort() : Owner->GetWorld()->URL.Port;
 			Box->AddSlot().AutoHeight().Padding(0.f, 26.f, 0.f, 0.f)
 			[
-				MakeText(FText::Format(LOCTEXT("HostIp", "Ты хост. Друзьям нужен твой IP: {0} (порт 7777, UDP)"),
-					FText::FromString(GetLocalIp())), 14, DimColor)
+				MakeText(FText::Format(LOCTEXT("HostIp", "Адрес для друзей в локальной сети   {0}"),
+					FText::FromString(FString::Printf(TEXT("%s:%d"), *GetLocalIp(), Port))), 14, DimColor)
 			];
 		}
 	}

@@ -1,6 +1,10 @@
 #include "HorrorPlayerState.h"
 
 #include "HorrorGameInstance.h"
+#include "HorrorPlayerController.h"
+#include "Components/AudioComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundAttenuation.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Interfaces/VoiceCapture.h"
@@ -15,6 +19,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogVoiceMimic, Log, All);
 
 namespace
 {
+	constexpr float ChatRadius = 2700.f;
 	constexpr int32 MicSampleRate = 16000;          // пишем 16 кГц, храним 8 кГц
 	constexpr int32 FrameSamples = MicSampleRate / 50; // кадр 20 мс
 	constexpr int32 ChunkBytes = 4096;
@@ -62,7 +67,7 @@ float FVoiceClip::GetDuration() const
 AHorrorPlayerState::AHorrorPlayerState()
 {
 	PrimaryActorTick.bCanEverTick = true;
-	PrimaryActorTick.TickInterval = 0.05f;
+	PrimaryActorTick.TickInterval = 0.04f;
 }
 
 void AHorrorPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -79,12 +84,8 @@ void AHorrorPlayerState::BeginPlay()
 
 void AHorrorPlayerState::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	if (Capture.IsValid())
-	{
-		Capture->Stop();
-		Capture->Shutdown();
-		Capture.Reset();
-	}
+	StopCapture();
+	StopPlayback();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -96,23 +97,11 @@ void AHorrorPlayerState::SetTaken()
 
 void AHorrorPlayerState::OnRep_Taken()
 {
-	UWorld* World = GetWorld();
-	if (!bTaken || !World || !GetUniqueId().IsValid())
+	if (bTaken)
 	{
-		return;
-	}
-	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
-	{
-		APlayerController* PC = It->Get();
-		if (!PC || !PC->IsLocalController())
-		{
-			continue;
-		}
-		const AHorrorPlayerState* Mine = PC->GetPlayerState<AHorrorPlayerState>();
-		if (Mine && Mine != this && !Mine->IsTaken())
-		{
-			PC->GameplayMutePlayer(GetUniqueId());
-		}
+		StopCapture();
+		StopPlayback();
+		GetWorldTimerManager().ClearTimer(FakeVoiceTimer);
 	}
 }
 
@@ -138,22 +127,168 @@ bool AHorrorPlayerState::IsLocalPlayerState() const
 void AHorrorPlayerState::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (bCaptureTried || !IsLocalPlayerState())
+	if (Speaker && (bTaken || !GetPawn() || GetWorld()->GetTimeSeconds() - LastPacket > .45f))
 	{
-		ReadMicrophone(DeltaSeconds);
+		StopPlayback();
+	}
+	if (!IsLocalPlayerState() || UHorrorGameInstance::IsMenuWorld(GetWorld()) || bTaken)
+	{
+		if (Capture.IsValid()) StopCapture();
 		return;
 	}
-	bCaptureTried = true;
-	if (UHorrorGameInstance::IsMenuWorld(GetWorld()))
+	if (!bCaptureTried)
 	{
-		return; // в главном меню не пишем
+		bCaptureTried = true;
+		bTestVoice = FParse::Param(FCommandLine::Get(), TEXT("FakeVoice"));
+		if (bTestVoice)
+		{
+			GetWorldTimerManager().SetTimer(FakeVoiceTimer, this, &AHorrorPlayerState::SendFakeClip, 7.f, true, 2.f);
+		}
 	}
-	if (FParse::Param(FCommandLine::Get(), TEXT("FakeVoice")))
+	if (bTestVoice)
 	{
-		// Тест без микрофона: две «фразы»-заглушки
-		GetWorldTimerManager().SetTimer(FakeVoiceTimer, this, &AHorrorPlayerState::SendFakeClip, 2.5f, true, 3.f);
+		const int32 End = FMath::Min(TestSamples.Num(), TestPosition + 2 * FrameSamples);
+		while (TestPosition + FrameSamples <= End)
+		{
+			ProcessFrame(TestSamples.GetData() + TestPosition, FrameSamples);
+			TestPosition += FrameSamples;
+		}
+		return;
+	}
+	ReadMicrophone(DeltaSeconds);
+}
+
+bool AHorrorPlayerState::Speaking() const
+{
+	return GetWorld()->GetTimeSeconds() < VoiceUntil;
+}
+
+void AHorrorPlayerState::ToggleMic()
+{
+	if (bTaken || bTestVoice || UHorrorGameInstance::IsMenuWorld(GetWorld())) return;
+	if (Capture.IsValid())
+	{
+		StopCapture();
+		return;
 	}
 	StartCapture();
+	bMicFailed = !Capture.IsValid();
+}
+
+void AHorrorPlayerState::StopCapture()
+{
+	if (Capture.IsValid())
+	{
+		Capture->Stop();
+		Capture->Shutdown();
+		Capture.Reset();
+	}
+	VoiceUntil = -1.f;
+	Carry.Reset();
+	Packet.Reset();
+	Segment.Reset();
+	SpeechFrames = 0;
+	SilenceTime = 0.f;
+}
+
+void AHorrorPlayerState::ToggleEcho()
+{
+	bEcho = !bEcho;
+	Segment.Reset();
+	SpeechFrames = 0;
+	SilenceTime = 0.f;
+	if (!bEcho)
+	{
+		Clips.Reset();
+		Pending.Reset();
+		ServerClearEcho();
+	}
+}
+
+void AHorrorPlayerState::ServerClearEcho_Implementation()
+{
+	MulticastClearEcho();
+}
+
+void AHorrorPlayerState::MulticastClearEcho_Implementation()
+{
+	Clips.Reset();
+	Pending.Reset();
+}
+
+void AHorrorPlayerState::StreamFrame(const int16* Samples, int32 Num, bool bSpeech)
+{
+	if (bSpeech) VoiceUntil = GetWorld()->GetTimeSeconds() + .24f;
+	if (!Speaking() || GetNetMode() == NM_Standalone)
+	{
+		Packet.Reset();
+		return;
+	}
+	for (int32 i = 0; i < Num; ++i) Packet.Add(LinearToMuLaw(Samples[i]));
+	if (Packet.Num() >= 2 * FrameSamples)
+	{
+		ServerSpeech(Packet);
+		Packet.Reset();
+	}
+}
+
+void AHorrorPlayerState::ServerSpeech_Implementation(const TArray<uint8>& Data)
+{
+	const APawn* Source = GetPawn();
+	if (!Source || bTaken || Data.Num() != 2 * FrameSamples) return;
+	const float Now = GetWorld()->GetTimeSeconds();
+	PacketBudget = FMath::Min(3200.f, PacketBudget + (Now - LastBudgetTime) * 17000.f);
+	LastBudgetTime = Now;
+	if (PacketBudget < Data.Num()) return;
+	PacketBudget -= Data.Num();
+	for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		AHorrorPlayerController* PC = Cast<AHorrorPlayerController>(It->Get());
+		if (!PC || PC == GetOwner() || !PC->GetViewTarget()) continue;
+		if (Source->GetDistanceTo(PC->GetViewTarget()) < ChatRadius)
+		{
+			PC->ClientSpeech(this, Data);
+		}
+	}
+}
+
+void AHorrorPlayerState::StopPlayback()
+{
+	if (IsValid(Speaker)) Speaker->Stop();
+	Speaker = nullptr;
+	Stream = nullptr;
+}
+
+void AHorrorPlayerState::PlayPacket(const TArray<uint8>& Data)
+{
+	APawn* Pawn = GetPawn();
+	if (!Pawn || bTaken || IsLocalPlayerState() || Data.Num() != 2 * FrameSamples) return;
+	LastPacket = GetWorld()->GetTimeSeconds();
+	if (!IsValid(Speaker) || !Speaker->IsPlaying())
+	{
+		StopPlayback();
+		Stream = NewObject<USoundWaveProcedural>(this);
+		Stream->SetSampleRate(MicSampleRate);
+		Stream->NumChannels = 1;
+		Stream->Duration = INDEFINITELY_LOOPING_DURATION;
+		Stream->SoundGroup = SOUNDGROUP_Voice;
+		USoundAttenuation* Att = NewObject<USoundAttenuation>(this);
+		Att->Attenuation.bAttenuate = true;
+		Att->Attenuation.bSpatialize = true;
+		Att->Attenuation.AttenuationShapeExtents = FVector(400.f, 0.f, 0.f);
+		Att->Attenuation.FalloffDistance = ChatRadius - 400.f;
+		uint8 Silence[2 * FrameSamples] = {};
+		Stream->QueueAudio(Silence, sizeof(Silence));
+		Speaker = UGameplayStatics::SpawnSoundAttached(Stream, Pawn->GetRootComponent(), NAME_None,
+			FVector(0,0,64), EAttachLocation::KeepRelativeOffset, true, 1.f, 1.f, 0.f, Att);
+		if (!Speaker) return;
+		UE_LOG(LogVoiceMimic, Display, TEXT("Proximity stream started for player %d"), GetPlayerId());
+	}
+	if (Stream->GetAvailableAudioByteCount() > MicSampleRate / 2) Stream->ResetAudio();
+	int16 Pcm[2 * FrameSamples];
+	for (int32 i = 0; i < Data.Num(); ++i) Pcm[i] = MuLawToLinear(Data[i]);
+	Stream->QueueAudio(reinterpret_cast<const uint8*>(Pcm), sizeof(Pcm));
+	++ReceivedPackets;
 }
 
 void AHorrorPlayerState::StartCapture()
@@ -170,7 +305,7 @@ void AHorrorPlayerState::StartCapture()
 		Capture.Reset();
 		return;
 	}
-	UE_LOG(LogVoiceMimic, Display, TEXT("Recording phrases for the skinwalker"));
+	UE_LOG(LogVoiceMimic, Display, TEXT("Microphone ready"));
 }
 
 void AHorrorPlayerState::ReadMicrophone(float DeltaSeconds)
@@ -225,6 +360,8 @@ void AHorrorPlayerState::ProcessFrame(const int16* Samples, int32 Num)
 	{
 		NoiseFloor = FMath::Lerp(NoiseFloor, Rms, 0.05f);
 	}
+	StreamFrame(Samples, Num, bSpeech);
+	if (!bEcho) return;
 	if (!bSpeech && Segment.Num() == 0)
 	{
 		return;
@@ -268,7 +405,7 @@ void AHorrorPlayerState::FinishSegment()
 
 void AHorrorPlayerState::SendFakeClip()
 {
-	if (++FakeClipsSent > 2)
+	if (++FakeClipsSent > 3)
 	{
 		GetWorldTimerManager().ClearTimer(FakeVoiceTimer);
 		return;
@@ -295,7 +432,15 @@ void AHorrorPlayerState::SendFakeClip()
 			* FMath::Min(1.f, FMath::Min(T, 1.3f - T) * 10.f);
 		Samples[i] = static_cast<int16>(FMath::Clamp(V * Envelope * 4500.f, -32000.f, 32000.f));
 	}
-	SubmitClip(Samples);
+	// Synthetic speech exercises both the live stream and the phrase detector.
+	TestSamples.Reset();
+	TestPosition = 0;
+	for (const int16 S : Samples)
+	{
+		TestSamples.Add(S);
+		TestSamples.Add(S);
+	}
+	TestSamples.AddZeroed(MicSampleRate / 2);
 }
 
 void AHorrorPlayerState::SubmitClip(const TArray<int16>& Samples)
@@ -330,7 +475,7 @@ void AHorrorPlayerState::SubmitClip(const TArray<int16>& Samples)
 
 void AHorrorPlayerState::ServerVoiceChunk_Implementation(int32 ClipId, int32 Index, int32 Count, const TArray<uint8>& Data)
 {
-	if (Count <= 0 || Count > 16 || Index < 0 || Index >= Count || Data.Num() == 0 || Data.Num() > ChunkBytes)
+	if (bTaken || Count <= 0 || Count > 7 || Index < 0 || Index >= Count || Data.Num() == 0 || Data.Num() > ChunkBytes)
 	{
 		return;
 	}
@@ -339,7 +484,7 @@ void AHorrorPlayerState::ServerVoiceChunk_Implementation(int32 ClipId, int32 Ind
 
 void AHorrorPlayerState::MulticastVoiceChunk_Implementation(int32 ClipId, int32 Index, int32 Count, const TArray<uint8>& Data)
 {
-	if (IsLocalPlayerState() && FindClip(ClipId))
+	if (IsLocalPlayerState() && (!bEcho || FindClip(ClipId)))
 	{
 		return; // своя фраза уже есть
 	}
@@ -352,6 +497,7 @@ void AHorrorPlayerState::ReceiveChunk(int32 ClipId, int32 Index, int32 Count, co
 	{
 		return;
 	}
+	if (Pending.Num() >= 3 && !Pending.Contains(ClipId)) Pending.Reset();
 	TArray<TArray<uint8>>& Parts = Pending.FindOrAdd(ClipId);
 	Parts.SetNum(Count);
 	Parts[Index] = Data;

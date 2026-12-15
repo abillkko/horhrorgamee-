@@ -84,24 +84,29 @@ void ASnowfall::Tick(float DeltaSeconds)
 
 	const FVector Center = PC->PlayerCameraManager->GetCameraLocation();
 	const float Time = GetWorld()->GetTimeSeconds();
-	const FVector Fall(0.f, 0.f, -FallSpeed);
+	auto Wrap = [](double Offset, double HalfExtent)
+	{
+		const double Width = 2.0 * HalfExtent;
+		return Offset - Width * FMath::FloorToDouble((Offset + HalfExtent) / Width);
+	};
 
 	for (int32 i = 0; i < Positions.Num(); ++i)
 	{
 		const float Sway = FMath::Sin(Time * 1.7f + Phases[i]) * 40.f;
-		FVector P = Positions[i] + (Wind + Fall + FVector(Sway, Sway * 0.5f, 0.f)) * DeltaSeconds;
+		const float Weight = 0.45f + 0.55f * (Phases[i] / (2.f * PI));
+		FVector P = Positions[i] + (Wind + FVector(Sway, Sway * 0.5f, -FallSpeed * Weight)) * DeltaSeconds;
 
 		// Держим снежинки в кубе вокруг камеры
 		FVector R = P - Center;
-		R.X = FMath::Fmod(R.X + 3.f * Radius, 2.f * Radius) - Radius;
-		R.Y = FMath::Fmod(R.Y + 3.f * Radius, 2.f * Radius) - Radius;
-		R.Z = FMath::Fmod(R.Z + 1.5f * Height, Height) - 0.5f * Height;
+		R.X = Wrap(R.X, Radius);
+		R.Y = Wrap(R.Y, Radius);
+		R.Z = Wrap(R.Z, Height * 0.5f);
 		P = Center + R;
 
 		Positions[i] = P;
 		Transforms[i].SetLocation(P);
-		const bool bTooClose = R.SizeSquared() < FMath::Square(NearClip);
-		Transforms[i].SetScale3D(FVector(bTooClose ? 0.f : FlakeScale));
+		const float Fade = FMath::SmoothStep(NearClip, NearClip + 190.f, static_cast<float>(R.Size()));
+		Transforms[i].SetScale3D(FVector(FlakeScale * Weight * Fade));
 	}
 
 	Flakes->BatchUpdateInstancesTransforms(0, Transforms, true, true, true);

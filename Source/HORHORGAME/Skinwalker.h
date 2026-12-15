@@ -71,6 +71,8 @@ public:
 
 	/** Сервер: сразу стать зверем (для тестов). */
 	void StartAnimalForm(EAnimalKind Kind);
+	bool WaitOnTrail(const FVector& Location, const FVector& Facing);
+	uint8 GetBeamTicks() const { return BeamTicks; }
 
 	/** Сервер: разрешить нападение через Seconds секунд. */
 	void AllowHuntAfter(float Seconds);
@@ -263,6 +265,14 @@ private:
 	float StateTime = 0.f;
 	float ThinkTimer = 0.f;
 	float NextHuntTime = 0.f;
+	UPROPERTY(Replicated)
+	uint8 BeamTicks = 0;
+
+	bool bWaitingOnTrail = false;
+	bool bFirstAnimal = true;
+	bool bDeerWarned = false;
+	float LureUntil = 0.f;
+	float SpeakingUntil = 0.f;
 	float NextMimicTime = 0.f;
 	float NextAnimalTime = 0.f;
 	float AnimalUntil = 0.f;

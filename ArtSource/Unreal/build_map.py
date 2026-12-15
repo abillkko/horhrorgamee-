@@ -6,7 +6,7 @@ HORHORGAME — сборка карты в Unreal из ассетов Blender.
 
 Что делает:
   1. Импортирует ArtSource/Export/*.fbx в /Game/Environment/Meshes.
-  2. Импортирует ArtSource/Textures/T_*.png (фильтрация «по пикселям»), создаёт
+  2. Импортирует ArtSource/Textures/T_*.png (цвет, шероховатость и нормали), создаёт
      мастер-материал M_PS1 (текстура x вершинный цвет, снег по альфе),
      M_PS1_Glow для окон и фар и экземпляры MI_* под каждый слот моделей.
   3. Сам определяет, как оси Blender легли на оси Unreal (по контрольным точкам рельефа).
@@ -89,7 +89,13 @@ def import_texture(name):
     tex = eal.load_asset(TEX_DIR + "/" + name)
     if tex is None:
         raise RuntimeError("Не импортировалась текстура " + name)
-    tex.set_editor_property("filter", unreal.TextureFilter.TF_NEAREST)   # PS1: без сглаживания
+    tex.set_editor_property("filter", unreal.TextureFilter.TF_DEFAULT)
+    if name.endswith("_N"):
+        tex.set_editor_property("srgb", False)
+        tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
+    else:
+        tex.set_editor_property("srgb", True)
+        tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_DEFAULT)
     tex.set_editor_property("lod_group", unreal.TextureGroup.TEXTUREGROUP_WORLD)
     eal.save_asset(TEX_DIR + "/" + name)
     return tex
@@ -100,7 +106,7 @@ def mark_instanced(mat):
     mat.set_editor_property("used_with_instanced_static_meshes", True)
 
 
-def make_master_material(white, snow):
+def make_master_material(white, snow, neutral, snow_normal):
     """M_PS1: цвет = lerp(Tex * VertexColor.rgb * 2, SnowTex, 1 - VertexColor.a)"""
     mat = new_material("M_PS1")
     mark_instanced(mat)
@@ -138,8 +144,24 @@ def make_master_material(white, snow):
     mel.connect_material_expressions(snow_amount, "", blend, "Alpha")
     mel.connect_material_property(blend, "", unreal.MaterialProperty.MP_BASE_COLOR)
 
-    rough = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -250, 450)
-    rough.set_editor_property("r", 0.95)
+    def normal_sample(name, texture, y):
+        node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSampleParameter2D, -900, y)
+        node.set_editor_property("parameter_name", name)
+        node.set_editor_property("texture", texture)
+        node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+        return node
+
+    def mix_surface(base, frost, channel, y):
+        node = mel.create_material_expression(mat, unreal.MaterialExpressionLinearInterpolate, -250, y)
+        for src, port, dst in [(base, channel, "A"), (frost, channel, "B"), (snow_amount, "", "Alpha")]:
+            if not mel.connect_material_expressions(src, port, node, dst):
+                raise RuntimeError("Invalid material input " + port)
+        return node
+
+    normal = mix_surface(normal_sample("NormalTex", neutral, 850),
+                         normal_sample("SnowNormal", snow_normal, 1200), "RGB", 850)
+    mel.connect_material_property(normal, "", unreal.MaterialProperty.MP_NORMAL)
+    rough = mix_surface(tex, snow_tex, "A", 450)
     mel.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
 
     mel.recompile_material(mat)
@@ -177,10 +199,28 @@ def make_snowflake_material():
     return mat
 
 
+def make_foliage(tex):
+    mat = new_material("M_Spruce")
+    mark_instanced(mat)
+    mat.set_editor_property("two_sided", True)
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+    mat.set_editor_property("opacity_mask_clip_value", 0.31)
+    mel = unreal.MaterialEditingLibrary
+    sample = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -420, 0)
+    sample.set_editor_property("texture", tex)
+    mel.connect_material_property(sample, "RGB", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(sample, "A", unreal.MaterialProperty.MP_OPACITY_MASK)
+    mel.recompile_material(mat)
+    eal.save_asset(ENV_DIR + "/M_Spruce")
+    return mat
+
+
 def make_materials(layout):
     textures = {name: import_texture(name) for name in sorted(set(layout["materials"].values()))}
-    textures.setdefault("T_Snow", import_texture("T_Snow"))
-    master = make_master_material(textures["T_White"], textures["T_Snow"])
+    textures["T_Snow"] = import_texture("T_Snow")
+    flat = import_texture("T_Flat_N")
+    normals = {name: import_texture(name + "_N") for name in textures if name not in ("T_White", "T_Needles")}
+    master = make_master_material(textures["T_White"], textures["T_Snow"], flat, normals["T_Snow"])
     glow = make_glow_material()
     mel = unreal.MaterialEditingLibrary
     result = {}
@@ -190,8 +230,14 @@ def make_materials(layout):
             continue
         path = MI_DIR + "/" + mi_name
         mi = new_material_instance(mi_name)
+        if mi_name == "MI_Needles":
+            mel.set_material_instance_parent(mi, make_foliage(textures[tex_name]))
+            eal.save_asset(path)
+            result[mi_name] = mi
+            continue
         mel.set_material_instance_parent(mi, master)
         mel.set_material_instance_texture_parameter_value(mi, "Tex", textures[tex_name])
+        mel.set_material_instance_texture_parameter_value(mi, "NormalTex", normals.get(tex_name, flat))
         eal.save_asset(path)
         result[mi_name] = mi
     for path in (MASTER_PATH, GLOW_PATH):
@@ -252,6 +298,18 @@ def import_mesh(name, materials, blender_order):
     slots = assign_slots(mesh, name, materials, blender_order)
     log("%s slots: %s" % (name, ", ".join(slots)))
     sme = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+    if name.startswith(("SM_Pine", "SM_Rock", "SM_House", "SM_Car")):
+        opts = unreal.StaticMeshReductionOptions()
+        opts.set_editor_property("auto_compute_lod_screen_size", False)
+        levels = []
+        ratios = (.72, .46) if name.startswith("SM_Pine") else (.49, .2)
+        for percent, size in ((1.0, 1.0), (ratios[0], .26), (ratios[1], .095)):
+            setting = unreal.StaticMeshReductionSettings()
+            setting.set_editor_property("percent_triangles", percent)
+            setting.set_editor_property("screen_size", size)
+            levels.append(setting)
+        opts.set_editor_property("reduction_settings", levels)
+        log("%s LODs: %s" % (name, sme.set_lods(mesh, opts)))
     sme.remove_collisions(mesh)
     body = mesh.get_editor_property("body_setup")
     if name in COMPLEX_COLLISION:

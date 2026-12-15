@@ -67,7 +67,8 @@ enum class ESfx : uint8
 	StepHoof,   // копыто / тяжёлая когтистая нога
 	StepPaw,    // мягкая лапа
 	Growl,      // рык и щёлканье горлом
-	Wail        // далёкий плач в лесу
+	Wail,       // далёкий плач в лесу
+	Dread       // сорванный пульс перед голосом
 };
 
 /**
@@ -141,7 +142,7 @@ namespace HorrorArt
 
 	/** Зверь мордой в +X, лапы в начале координат Parent. bMonster — светящиеся глаза и чуть крупнее. */
 	void BuildAnimal(AActor* Owner, USceneComponent* Parent, EAnimalKind Kind, bool bMonster,
-		TArray<TObjectPtr<USceneComponent>>& OutParts, FAnimalRig& OutRig);
+		TArray<TObjectPtr<USceneComponent>>& OutParts, FAnimalRig& OutRig, uint8 DeerVariant = 0);
 
 	/** Шаг, прыжки зайца, опущенная к снегу голова. */
 	void AnimateAnimal(FAnimalRig& Rig, float Speed, float DeltaSeconds, bool bGrazing);

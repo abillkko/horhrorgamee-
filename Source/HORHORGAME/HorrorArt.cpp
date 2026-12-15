@@ -571,6 +571,24 @@ namespace
 			}
 			break;
 
+		case ESfx::Dread:
+		{
+			// Double beats accelerate, then cut out just before the call.
+			Alloc(2.65f);
+			for (float T : {0.02f, .98f, 1.73f, 2.29f})
+			{
+				const int32 At = FMath::RoundToInt(T * SfxRate);
+				AddThud(Out, At, 56.f, .083f, .48f + .16f*T, R);
+				AddThud(Out, At + FMath::RoundToInt(.147f*SfxRate), 79.f, .047f, .36f, R);
+			}
+			for (int32 i = 0; i < Out.Num(); ++i)
+			{
+				const float T = i / static_cast<float>(SfxRate);
+				const float Env = FMath::Square(FMath::Sin(PI*T/2.65f));
+				Out[i] += .135f * Env * (FMath::Sin(2.f*PI*92.f*T) + FMath::Sin(2.f*PI*(90.f+T)*T));
+			}
+			break;
+		}
 		case ESfx::Stinger:
 		{
 			Alloc(3.2f);
@@ -929,7 +947,7 @@ namespace
 }
 
 void HorrorArt::BuildAnimal(AActor* Owner, USceneComponent* Parent, EAnimalKind Kind, bool bMonster,
-	TArray<TObjectPtr<USceneComponent>>& OutParts, FAnimalRig& OutRig)
+	TArray<TObjectPtr<USceneComponent>>& OutParts, FAnimalRig& OutRig, uint8 DeerVariant)
 {
 	OutRig = FAnimalRig();
 	if (!Owner || !Parent || Kind == EAnimalKind::None)
@@ -965,7 +983,11 @@ void HorrorArt::BuildAnimal(AActor* Owner, USceneComponent* Parent, EAnimalKind 
 		TArrayView<const FRigJointDesc> Layout;
 		switch (Kind)
 		{
-		case EAnimalKind::Deer: Layout = MakeArrayView(RigLayout::Deer); break;
+		case EAnimalKind::Deer:
+			if (DeerVariant == 2) Layout = MakeArrayView(RigLayout::Fawn);
+			else if (DeerVariant == 1) Layout = MakeArrayView(RigLayout::Doe);
+			else Layout = MakeArrayView(RigLayout::Deer);
+			break;
 		case EAnimalKind::Elk: Layout = MakeArrayView(RigLayout::Elk); break;
 		case EAnimalKind::Wolf: Layout = MakeArrayView(RigLayout::Wolf); break;
 		case EAnimalKind::Fox: Layout = MakeArrayView(RigLayout::Fox); break;

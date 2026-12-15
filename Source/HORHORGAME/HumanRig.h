@@ -9,7 +9,7 @@ class USceneComponent;
 class UStaticMeshComponent;
 
 /**
- * Персонаж из жёстких частей, как в играх PS1: узлы-суставы (USceneComponent),
+ * Персонаж из жёстких частей, узлы-суставы (USceneComponent),
  * на каждом — своя модель (SM_Player_Thigh и т.п.). Суставы и модели — из RigLayout.h.
  */
 struct FPartRig

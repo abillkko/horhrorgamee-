@@ -1,6 +1,6 @@
 ﻿# Texture credits
 
-Source textures: Poly Haven (https://polyhaven.com), CC0 license. Downscaled and colour-quantized for the PS1 look.
+Source textures: Poly Haven (https://polyhaven.com), CC0 license. 1K diffuse, roughness (alpha) and DirectX normal maps.
 
 - T_Snow - [Snow 02](https://polyhaven.com/a/snow_02), by Rob Tuytel
 - T_Rock - [Rock Face](https://polyhaven.com/a/rock_face), by Greg Zaal, Dario Barresi

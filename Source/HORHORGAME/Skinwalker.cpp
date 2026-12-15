@@ -99,6 +99,7 @@ void ASkinwalker::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
 	DOREPLIFETIME(ASkinwalker, State);
 	DOREPLIFETIME(ASkinwalker, DisguiseColor);
 	DOREPLIFETIME(ASkinwalker, AnimalKind);
+	DOREPLIFETIME(ASkinwalker, BeamTicks);
 	DOREPLIFETIME(ASkinwalker, Victim);
 }
 
@@ -113,7 +114,7 @@ void ASkinwalker::BeginPlay()
 		NextHuntTime = Now + HuntStartDelay;
 		const bool bTest = FString(FCommandLine::Get()).Contains(TEXT("-SkinwalkerTest"));
 		NextMimicTime = Now + (bTest ? 6.f : 30.f);
-		NextAnimalTime = Now + FMath::FRandRange(25.f, 45.f);
+		NextAnimalTime = Now + FMath::FRandRange(13.f, 22.f);
 		NextKnockTime = Now + 20.f;
 		NextWailTime = Now + FMath::FRandRange(30.f, 50.f);
 		UE_LOG(LogSkinwalker, Display, TEXT("Skinwalker spawned at %s, hunt in %.0fs"),
@@ -156,6 +157,23 @@ void ASkinwalker::StartDisguisedAs(int32 ColorIndex)
 	DisguiseColor = ColorIndex;
 	NextHuntTime = GetWorld()->GetTimeSeconds() + DisguiseHuntDelay;
 	SetState(ESkinwalkerState::Disguised);
+}
+
+bool ASkinwalker::WaitOnTrail(const FVector& Location, const FVector& Facing)
+{
+	if (!HasAuthority() || (State != ESkinwalkerState::Stalking && State != ESkinwalkerState::AnimalForm
+		&& State != ESkinwalkerState::Fleeing)) return false;
+	for (const auto* P : GetPrey())
+	{
+		if (FVector::Dist2D(P->GetActorLocation(), Location) < 2600.f || IsSeenBy(P, 3500.f, .8f)) return false;
+	}
+	if (!TeleportTo(Location, Facing.Rotation())) return false;
+	StopMoving();
+	BecomeAnimal(EAnimalKind::Deer);
+	bWaitingOnTrail = true;
+	AnimalUntil = GetWorld()->GetTimeSeconds() + 100.f;
+	NextHuntTime = FMath::Max(NextHuntTime, GetWorld()->GetTimeSeconds() + 18.f);
+	return true;
 }
 
 void ASkinwalker::StartAnimalForm(EAnimalKind Kind)
@@ -318,7 +336,8 @@ void ASkinwalker::UpdateVisuals(float DeltaSeconds)
 	// Ярость и раскрытая пасть: в атаке, когда тащит жертву
 	const bool bAttack = State == ESkinwalkerState::Hunting || State == ESkinwalkerState::Dragging;
 	RageLevel = FMath::FInterpTo(RageLevel, State == ESkinwalkerState::Hunting ? 1.f : 0.f, DeltaSeconds, 3.f);
-	const float JawWant = bAttack ? 0.35f + 0.65f * FMath::Max(0.f, FMath::Sin(Time * 11.f)) : 0.05f;
+	const bool bCalling = Time < SpeakingUntil;
+	const float JawWant = bCalling ? .28f + .26f * FMath::Sin(Time*21.f) : bAttack ? 0.35f + 0.65f * FMath::Max(0.f, FMath::Sin(Time * 11.f)) : 0.05f;
 	JawLevel = FMath::FInterpTo(JawLevel, JawWant, DeltaSeconds, 12.f);
 
 	if (MonsterBody->IsVisible())
@@ -385,7 +404,8 @@ void ASkinwalker::UpdateVisuals(float DeltaSeconds)
 		if (AnimalRig.Neck)
 		{
 			const FRotator R = AnimalRig.Neck->GetRelativeRotation();
-			AnimalRig.Neck->SetRelativeRotation(FRotator(R.Pitch, R.Yaw, TwitchTimer < 0.35f ? 75.f : 0.f));
+			AnimalRig.Neck->SetRelativeRotation(FRotator(R.Pitch + (bCalling ? 9.f : 0.f), R.Yaw,
+				BeamTicks ? -8.f*BeamTicks : bCalling ? -32.f + 3.f*FMath::Sin(Time*16.f) : (TwitchTimer < 0.35f ? 75.f : 0.f)));
 		}
 		if (TwitchTimer <= 0.f)
 		{
@@ -500,7 +520,7 @@ void ASkinwalker::Think()
 		}
 		if (Now >= NextAnimalTime && StateTime > 6.f)
 		{
-			BecomeAnimal(PickAnimal()); // никто не смотрит — оборачивается зверем
+			BecomeAnimal(bFirstAnimal ? EAnimalKind::Deer : PickAnimal()); // никто не смотрит — оборачивается зверем
 			break;
 		}
 		Movement->MaxWalkSpeed = StalkSpeed;
@@ -618,6 +638,40 @@ void ASkinwalker::Think()
 		AHorrorCharacter* T = PickTarget(Prey);
 		Target = T;
 		Movement->MaxWalkSpeed = AnimalSpeed;
+		if (AnimalKind == EAnimalKind::Deer)
+		{
+			int32 Beams = 0;
+			float Closest = TNumericLimits<float>::Max();
+			for (const AHorrorCharacter* P : Prey)
+			{
+				Closest = FMath::Min(Closest, GetDistanceTo(P));
+				if (P->HasBeam() && IsSeenBy(P, 2550.f, .967f)) ++Beams;
+			}
+			if (bWaitingOnTrail && Closest > 2450.f && Now < AnimalUntil && !bRage)
+			{
+				StopMoving();
+				break;
+			}
+			bWaitingOnTrail = false;
+			if (Beams >= 2 && !bRage)
+			{
+				++BeamTicks;
+				StopMoving();
+				if (BeamTicks == 1)
+				{
+					if (AHorrorGameState* Story = GetStory())
+						Story->MulticastSfx(ESfx::Growl, GetActorLocation(), false, .68f, 3600.f);
+				}
+				if (BeamTicks >= 8)
+				{
+					for (AHorrorCharacter* P : Prey)
+						if (P->GetSurvival() && GetDistanceTo(P) < 2700.f) P->GetSurvival()->AddSanity(6.f);
+					Retreat();
+				}
+				break;
+			}
+			BeamTicks = 0;
+		}
 
 		// Подошли посмотреть на «ручного» зверя
 		AHorrorCharacter* Close = nullptr;
@@ -659,7 +713,7 @@ void ASkinwalker::Think()
 				break;
 			}
 		}
-		if (Now >= NextHuntTime && IsReachable(T) && GetIsolation(T, Prey) > IsolationDistance && GetDistanceTo(T) < 3500.f)
+		if ((AnimalKind != EAnimalKind::Deer || bDeerWarned) && Now >= NextHuntTime && IsReachable(T) && GetIsolation(T, Prey) > IsolationDistance && GetDistanceTo(T) < 3500.f)
 		{
 			RevealAndHunt(T);
 			break;
@@ -673,7 +727,25 @@ void ASkinwalker::Think()
 		}
 		// Держится на виду, но не слишком близко: стоит и смотрит
 		const float D = GetDistanceTo(T);
-		if (D > 2800.f)
+		if (AnimalKind == EAnimalKind::Deer && !bDeerWarned && D < 2450.f)
+		{
+			bDeerWarned = true;
+			NextHuntTime = FMath::Max(NextHuntTime, Now + 7.f);
+			StopMoving();
+			ScareAnimals(2400.f);
+			if (AHorrorGameState* Story = GetStory())
+			{
+				Story->MulticastSfx(ESfx::Crack, GetActorLocation(), false, .87f, 3800.f);
+				Story->MulticastSfx(ESfx::Dread, GetActorLocation(), false, .72f, 4500.f);
+			}
+			NextMimicTime = Now + 3.f;
+			LureUntil = Now + 7.f;
+		}
+		if (Now < LureUntil)
+		{
+			StopMoving();
+		}
+		else if (D > 2450.f)
 		{
 			const FVector Dir = (GetActorLocation() - T->GetActorLocation()).GetSafeNormal2D().RotateAngleAxis(FMath::FRandRange(-25.f, 25.f), FVector::UpVector);
 			MoveToPoint(ClampToMap(T->GetActorLocation() + Dir * 1800.f), 300.f);
@@ -761,9 +833,9 @@ void ASkinwalker::UpdateSounds(const TArray<AHorrorCharacter*>& Prey, float Now)
 EAnimalKind ASkinwalker::PickAnimal() const
 {
 	const float Roll = FMath::FRand();
-	if (Roll < 0.35f) return EAnimalKind::Deer;
-	if (Roll < 0.55f) return EAnimalKind::Wolf;
-	if (Roll < 0.72f) return EAnimalKind::Fox;
+	if (Roll < 0.57f) return EAnimalKind::Deer;
+	if (Roll < 0.72f) return EAnimalKind::Wolf;
+	if (Roll < 0.83f) return EAnimalKind::Fox;
 	if (Roll < 0.88f) return EAnimalKind::Elk;
 	return EAnimalKind::Rabbit;
 }
@@ -772,6 +844,11 @@ void ASkinwalker::BecomeAnimal(EAnimalKind Kind)
 {
 	const float Now = GetWorld()->GetTimeSeconds();
 	AnimalKind = Kind;
+	BeamTicks = 0;
+	bWaitingOnTrail = false;
+	bFirstAnimal = false;
+	bDeerWarned = false;
+	LureUntil = 0.f;
 	AnimalUntil = Now + FMath::FRandRange(AnimalFormDuration.X, AnimalFormDuration.Y);
 	NextWanderTime = Now + 2.f;
 	UE_LOG(LogSkinwalker, Display, TEXT("Skinwalker turns into %s"), *HorrorArt::AnimalName(Kind));
@@ -786,6 +863,8 @@ void ASkinwalker::LeaveAnimalForm(bool bScream)
 		return;
 	}
 	AnimalKind = EAnimalKind::None;
+	BeamTicks = 0;
+	bWaitingOnTrail = false;
 	MulticastTransformFx(false);
 	if (bScream)
 	{
@@ -842,6 +921,8 @@ void ASkinwalker::Die()
 	UE_LOG(LogSkinwalker, Display, TEXT("Skinwalker dies"));
 	DropVictim();
 	AnimalKind = EAnimalKind::None;
+	BeamTicks = 0;
+	bWaitingOnTrail = false;
 	DisguiseColor = INDEX_NONE;
 	SetState(ESkinwalkerState::Dying);
 	StopMoving();
@@ -1295,14 +1376,21 @@ void ASkinwalker::TryMimic(const TArray<AHorrorCharacter*>& Players, float Now)
 	{
 		return;
 	}
+	const bool bDeer = GetAnimalKind() == EAnimalKind::Deer;
+	if (bDeer && (!bDeerWarned || BeamTicks > 0)) return;
 	float Nearest = TNumericLimits<float>::Max();
+	const AHorrorCharacter* Listener = nullptr;
 	for (const AHorrorCharacter* P : Players)
 	{
-		Nearest = FMath::Min(Nearest, GetDistanceTo(P));
+		if (GetDistanceTo(P) < Nearest)
+		{
+			Nearest = GetDistanceTo(P);
+			Listener = P;
+		}
 	}
 	// Из леса зовёт издалека, в облике — говорит рядом с группой
 	const bool bDisguised = State == ESkinwalkerState::Disguised;
-	if (bDisguised ? Nearest > 2500.f : (Nearest < 700.f || Nearest > MimicRange))
+	if (bDisguised ? Nearest > 2500.f : (Nearest < (bDeer ? 450.f : 700.f) || Nearest > MimicRange))
 	{
 		return;
 	}
@@ -1327,8 +1415,17 @@ void ASkinwalker::TryMimic(const TArray<AHorrorCharacter*>& Players, float Now)
 				}
 			}
 		}
+		if (bDeer && Listener && Candidates.Num() > 1)
+		{
+			Candidates.Remove(Listener->GetPlayerState<AHorrorPlayerState>());
+		}
 		if (Candidates.Num() == 0)
 		{
+			if (bDeer && Now < LureUntil)
+			{
+				if (AHorrorGameState* Story = GetStory())
+					Story->MulticastSfx(ESfx::Wail, GetActorLocation(), false, .73f, 4200.f);
+			}
 			NextMimicTime = Now + 5.f;
 			return;
 		}
@@ -1336,9 +1433,15 @@ void ASkinwalker::TryMimic(const TArray<AHorrorCharacter*>& Players, float Now)
 	}
 	const int32 ClipId = Who->GetRandomClipId();
 	UE_LOG(LogSkinwalker, Display, TEXT("Skinwalker mimics %s (clip %d, %s)"), *Who->GetPlayerName(), ClipId,
-		bDisguised ? TEXT("disguised") : TEXT("from the woods"));
+		bDeer ? TEXT("deer") : (bDisguised ? TEXT("disguised") : TEXT("from the woods")));
+	if (bDeer)
+	{
+		LureUntil = Now + 4.4f;
+		StopMoving();
+	}
 	MulticastMimic(Who, ClipId);
-	NextMimicTime = Now + FMath::FRandRange(MimicInterval.X, MimicInterval.Y) * (bDisguised ? 0.6f : 1.f);
+	NextMimicTime = Now + (bDeer ? FMath::FRandRange(12.f, 16.f) :
+		FMath::FRandRange(MimicInterval.X, MimicInterval.Y) * (bDisguised ? 0.6f : 1.f));
 }
 
 void ASkinwalker::MulticastMimic_Implementation(AHorrorPlayerState* Who, int32 ClipId)
@@ -1363,17 +1466,29 @@ void ASkinwalker::MulticastMimic_Implementation(AHorrorPlayerState* Who, int32 C
 		Att.AttenuationShapeExtents = FVector(300.f, 0.f, 0.f);
 		Att.FalloffDistance = FMath::Max(MimicRange - 300.f, 100.f);
 	}
-	constexpr float Pitch = 0.97f; // чуть ниже — почти незаметно, но не по себе
+	const float Pitch = GetAnimalKind() == EAnimalKind::Deer ? .946f : .97f; // чуть ниже — почти незаметно, но не по себе
 	USoundWave* Sound = AHorrorPlayerState::MakeSound(this, *Clip);
 	USceneComponent* Mouth = DisguiseBody->IsVisible() ? DisguiseBody.Get() : (AnimalRoot->IsVisible() ? AnimalRoot.Get() : MonsterBody.Get());
 	if (DisguiseBody->IsVisible() && DisguiseAnim.HeadComponent())
 	{
 		Mouth = DisguiseAnim.HeadComponent(); // чужой голос звучит из головы
 	}
-	UAudioComponent* Audio = UGameplayStatics::SpawnSoundAttached(Sound, Mouth, NAME_None, FVector(0.f, 0.f, 160.f),
+	FVector Offset(0.f, 0.f, 160.f);
+	if (AnimalRoot->IsVisible() && AnimalRig.Neck)
+	{
+		Mouth = AnimalRig.Neck;
+		Offset = FVector(51,0,43);
+	}
+	else if (Mouth == DisguiseAnim.HeadComponent())
+	{
+		Offset = FVector::ZeroVector;
+	}
+	UAudioComponent* Audio = UGameplayStatics::SpawnSoundAttached(Sound, Mouth, NAME_None, Offset,
 		EAttachLocation::KeepRelativeOffset, true, 1.2f, Pitch, 0.f, MimicAttenuation);
 	if (Audio)
 	{
+		++Who->HeardEchoes;
+		SpeakingUntil = GetWorld()->GetTimeSeconds() + Clip->GetDuration()/Pitch;
 		TWeakObjectPtr<UAudioComponent> Weak = Audio;
 		FTimerHandle StopHandle;
 		GetWorldTimerManager().SetTimer(StopHandle, [Weak]()

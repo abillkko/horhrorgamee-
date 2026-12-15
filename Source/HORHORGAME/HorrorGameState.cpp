@@ -108,7 +108,7 @@ FString AHorrorGameState::GetObjectiveDetail() const
 	{
 	case EStoryStage::Drive: return TEXT("За рулём: W/S — газ и тормоз, A/D — руль");
 	case EStoryStage::Town: return FString::Printf(TEXT("Записки: %d / %d"), NotesFound, NotesTotal);
-	case EStoryStage::FindCabin: return TEXT("Держитесь вместе. Не отвечайте голосам из леса");
+	case EStoryStage::FindCabin: return TEXT("Не идите на голос. Два луча фонарей на звере сорвут его маскировку.");
 	case EStoryStage::Night:
 	{
 		const int32 Left = FMath::CeilToInt(GetNightTimeLeft());

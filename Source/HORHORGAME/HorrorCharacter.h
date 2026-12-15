@@ -12,12 +12,10 @@ class UCameraComponent;
 class UInputAction;
 class UInputMappingContext;
 class UMaterialInstanceDynamic;
-class USoundAttenuation;
 class USpotLightComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
 class USurvivalComponent;
-class UVOIPTalker;
 
 /** Что сейчас с игроком. */
 UENUM(BlueprintType)
@@ -56,6 +54,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Horror")
 	bool IsAlive() const { return SurvivorState == ESurvivorState::Alive; }
 
+	bool HasBeam() const { return bFlashlightOn && IsAlive() && !IsInCar(); }
 	int32 GetColorIndex() const;
 
 	/** Сервер: скинволкер схватил и тащит. */
@@ -145,10 +144,6 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Horror|Movement")
 	float FrozenSpeedMultiplier = 0.5f;
 
-	/** Дальше этого расстояния голос не слышно, см. */
-	UPROPERTY(EditAnywhere, Category = "Horror|Voice")
-	float VoiceRange = 2700.f;
-
 private:
 	void BuildInput();
 	void Move(const FInputActionValue& Value);
@@ -165,7 +160,6 @@ private:
 	void UpdateSpeed();
 	void UpdateScreenEffects(float DeltaSeconds);
 	void UpdateColor();
-	void UpdateVoice();
 
 	/** Шаги: снег снаружи, доски в хижине. */
 	void UpdateFootsteps(float DeltaSeconds);
@@ -258,17 +252,10 @@ private:
 	bool bHadCarYaw = false;
 	int32 AppliedColor = INDEX_NONE;
 	float CaptureFx = 0.f;
-	bool bStartedTalking = false;
 	FTimerHandle RecoverHandle;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> ParkaMaterial;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UVOIPTalker> Talker;
-
-	UPROPERTY(Transient)
-	TObjectPtr<USoundAttenuation> VoiceAttenuation;
 
 	UPROPERTY(Transient)
 	TObjectPtr<class UAudioComponent> WindAudio;
