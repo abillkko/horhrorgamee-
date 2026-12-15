@@ -68,7 +68,10 @@ enum class ESfx : uint8
 	StepPaw,    // мягкая лапа
 	Growl,      // рык и щёлканье горлом
 	Wail,       // далёкий плач в лесу
-	Dread       // сорванный пульс перед голосом
+	Dread,      // сорванный пульс перед голосом
+	Gunshot,    // выстрел карабина с эхом в горах
+	Bolt,       // щелчок затвора / перезарядка
+	Hurt        // визг раненого чудовища
 };
 
 /**
@@ -104,7 +107,9 @@ struct FAnimalRig
 	USceneComponent* Root = nullptr;
 	USceneComponent* Neck = nullptr;
 	TArray<USceneComponent*> Legs; // ПЛ, ПП, ЗЛ, ЗП
+	TArray<USceneComponent*> LowLegs; // колени/скакательные суставы в том же порядке (у оленей), иначе nullptr
 	float Phase = 0.f;
+	float Gallop = 0.f;
 	float NeckPitch = 0.f;
 	float BaseNeckPitch = 0.f;
 	float HopHeight = 0.f;

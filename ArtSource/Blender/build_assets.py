@@ -25,8 +25,8 @@ import bpy
 from mathutils import Matrix, Vector, noise
 
 SEED = 1337
-HALF = 200.0          # карта 400 x 400 м
-GRID = 128            # клеток рельефа по стороне
+HALF = 640.0          # карта 1.28 x 1.28 км: долина с дорогой и большой лес вокруг
+GRID = 320            # клеток рельефа по стороне (4 м)
 TOWN_X = 140.0        # центр городка вдоль дороги
 CAR_X = -145.0        # где стоит машина
 BLOCK_X = (-163.0, 172.0)  # завалы на дороге с двух концов
@@ -93,18 +93,34 @@ def fbm(x, y):
 TOWN_Y = road_y(TOWN_X)
 
 
+def fbm_big(x, y):
+    value, amp, freq = 0.0, 1.0, 1.0 / 260.0
+    for _ in range(3):
+        value += amp * noise.noise(Vector((x * freq - 31.7, y * freq + 5.3, 1.91)))
+        amp *= 0.5
+        freq *= 2.1
+    return value
+
+
+def meadow(x, y):
+    """>0 — поляна без деревьев (места для засад и охоты)."""
+    return noise.noise(Vector((x / 120.0 + 3.1, y / 120.0 - 8.4, 4.2)))
+
+
 def height(x, y):
     d = abs(y - road_y(x))
     base = road_z(x)
-    walls = max(0.0, d - 15.0) ** 1.6 * 0.023
+    # склоны долины до ~40 м, дальше — холмы, гребни и распадки большого леса
+    walls = min(max(0.0, d - 15.0), 110.0) ** 1.6 * 0.023
+    hills = fbm_big(x, y) * 38.0 * smoothstep(60.0, 220.0, d)
     mountains = fbm(x, y) * 25.0 * smoothstep(8.0, 40.0, d)
-    h = base + walls + mountains
+    h = base + walls + hills + mountains
     dt = math.hypot(x - TOWN_X, y - TOWN_Y)
     h = lerp(base, h, smoothstep(30.0, 50.0, dt))   # ровное место под городок
     h = lerp(base, h, smoothstep(5.0, 10.0, d))     # ровная дорога
     # горная стена по краю карты — края мира не видно
     edge = max(abs(x), abs(y))
-    h += smoothstep(168.0, 198.0, edge) * 70.0
+    h += smoothstep(HALF - 42.0, HALF - 4.0, edge) * 95.0
     return h
 
 
@@ -597,7 +613,7 @@ def rotate2(x, y, yaw_deg):
 
 
 def make_layout(probes):
-    layout = {"units": "blender_meters", "probes": probes, "props": {}, "actors": [],
+    layout = {"units": "blender_meters", "half": HALF, "probes": probes, "props": {}, "actors": [],
               "lights": [], "player_starts": []}
 
     car_yaw = math.degrees(math.atan2(road_dy(CAR_X), 1.0))
@@ -637,11 +653,13 @@ def make_layout(probes):
 
     pines = {"SM_PineA": [], "SM_PineB": []}
     tries = 0
-    while sum(len(v) for v in pines.values()) < 1800 and tries < 20000:
+    while sum(len(v) for v in pines.values()) < 15000 and tries < 120000:
         tries += 1
         x, y = rnd.uniform(-HALF + 3, HALF - 3), rnd.uniform(-HALF + 3, HALF - 3)
         if not free_spot(x, y, 9.0, 48.0):
             continue
+        if meadow(x, y) > 0.28 and abs(y - road_y(x)) > 40.0:
+            continue  # поляна
         key = "SM_PineA" if rnd.random() < 0.55 else "SM_PineB"
         pines[key].append([x, y, height(x, y) - 0.2, rnd.uniform(0, 360), rnd.uniform(0.8, 1.5)])
     layout["props"].update(pines)
@@ -657,7 +675,7 @@ def make_layout(probes):
             x = bx + n.x * off + t.x * along
             y = road_y(bx) + n.y * off + t.y * along
             rocks.append([x, y, height(x, y) - 0.4, rnd.uniform(0, 360), rnd.uniform(2.2, 3.4)])
-    while len(rocks) < 160 + 18:
+    while len(rocks) < 1300 + 18:
         x, y = rnd.uniform(-HALF + 3, HALF - 3), rnd.uniform(-HALF + 3, HALF - 3)
         if free_spot(x, y, 7.0, 30.0):
             rocks.append([x, y, height(x, y) - 0.3, rnd.uniform(0, 360), rnd.uniform(0.6, 2.2)])

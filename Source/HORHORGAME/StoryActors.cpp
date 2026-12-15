@@ -164,6 +164,22 @@ void AStoryInteractable::BuildVisual()
 		AddPart(this, Root, EArtShape::Cube, FVector(-10.f, 0.f, 145.f), FVector(140.f, 150.f, 6.f), FRotator(-12.f, 0.f, 0.f), DarkWood, EArtMat::Roof, false, P);
 		break;
 	}
+	case EInteractKind::Ammo:
+	{
+		// Деревянный ящик охотника, на нём картонная пачка патронов и химсвет — видно в темноте
+		AddPart(this, Root, EArtShape::Cube, FVector(0.f, 0.f, 14.f), FVector(46.f, 30.f, 28.f), FRotator::ZeroRotator, FLinearColor(0.42f, 0.3f, 0.18f), EArtMat::Planks, true, P);
+		AddPart(this, Root, EArtShape::Cube, FVector(0.f, 0.f, 28.5f), FVector(48.f, 32.f, 2.f), FRotator::ZeroRotator, FLinearColor(0.32f, 0.22f, 0.13f), EArtMat::Planks, false, P);
+		AddPart(this, Root, EArtShape::Cube, FVector(4.f, -3.f, 33.f), FVector(16.f, 9.f, 7.f), FRotator(0.f, 14.f, 0.f), FLinearColor(0.75f, 0.16f, 0.1f), EArtMat::Plain, false, P);
+		AddPart(this, Root, EArtShape::Cube, FVector(4.f, -3.f, 36.6f), FVector(14.f, 7.f, 0.4f), FRotator(0.f, 14.f, 0.f), FLinearColor(0.9f, 0.85f, 0.7f), EArtMat::Plain, false, P);
+		FirePart = AddPart(this, Root, EArtShape::Cylinder, FVector(-14.f, 8.f, 33.f), FVector(2.5f, 2.5f, 12.f), FRotator(0.f, 0.f, 70.f), FLinearColor(0.4f, 1.f, 0.3f) * 3.f, EArtMat::Glow, false, P);
+		Light->SetRelativeLocation(FVector(-14.f, 8.f, 45.f));
+		Light->AttenuationRadius = 500.f;
+		Light->LightColor = FColor(120, 255, 100);
+		LightBase = 6.f;
+		Light->SetIntensity(LightBase);
+		Light->SetVisibility(true);
+		break;
+	}
 	case EInteractKind::Hide:
 	{
 		// Рама из жердей, на ней — старая шкура с рогатым черепом
@@ -285,6 +301,8 @@ FString AStoryInteractable::GetHint(const AHorrorCharacter* Who) const
 		if (Story->Stage == EStoryStage::Lair && !Story->TorchHolder && Story->IsFireBurning()) return TEXT("Взять факел из печи");
 		if (Story->Stage == EStoryStage::Lair && !Story->TorchHolder) return TEXT("Огонь погас — нужно полено");
 		return FString();
+	case EInteractKind::Ammo:
+		return Who->HasRifle() ? TEXT("Взять патроны (+5)") : FString();
 	case EInteractKind::Hide:
 		if (Story->Stage != EStoryStage::Lair) return TEXT("Старая шкура. От неё веет холодом");
 		return Who->HasTorch() ? TEXT("Сжечь шкуру (держи)") : TEXT("Нужен огонь — факел из печи в хижине");
@@ -303,6 +321,8 @@ bool AStoryInteractable::CanUse(const AHorrorCharacter* Who) const
 	{
 	case EInteractKind::Hide:
 		return Story->Stage == EStoryStage::Lair && Who->HasTorch();
+	case EInteractKind::Ammo:
+		return Who->HasRifle() && Who->GetReserveAmmo() < 35;
 	case EInteractKind::Woodpile:
 		return Story->Stage >= EStoryStage::Cabin && !Who->IsCarryingLog() && !Who->HasTorch();
 	case EInteractKind::Stove:

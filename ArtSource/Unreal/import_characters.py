@@ -80,7 +80,10 @@ def import_part(name, materials, order):
         options = unreal.StaticMeshReductionOptions()
         options.set_editor_property("auto_compute_lod_screen_size", False)
         levels = []
-        for ratio, size in ((1., 1.), (.48, .085), (.22, .032)):
+        # Олени высокополигональные: 4 уровня, упрощение начинается раньше
+        steps = ((1., 1.), (.35, .3), (.12, .12), (.04, .045)) if name.startswith(("SM_Deer_", "SM_Doe_", "SM_Fawn_")) \
+            else ((1., 1.), (.48, .085), (.22, .032))
+        for ratio, size in steps:
             level = unreal.StaticMeshReductionSettings()
             level.set_editor_property("percent_triangles", ratio)
             level.set_editor_property("screen_size", size)

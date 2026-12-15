@@ -92,6 +92,23 @@ public:
 	bool IsCarryingLog() const { return bCarryingLog; }
 	bool HasTorch() const { return bHasTorch; }
 
+	// ---- охотничий карабин
+	bool HasRifle() const { return bHasRifle; }
+	/** Карабин в руках (не занят поленом или факелом, не в машине). */
+	bool IsRifleReady() const { return bHasRifle && !bCarryingLog && !bHasTorch && !Car && IsAlive(); }
+	int32 GetAmmo() const { return Ammo; }
+	int32 GetReserveAmmo() const { return ReserveAmmo; }
+	bool IsReloading() const { return bReloading; }
+	bool IsAiming() const { return bAiming && IsRifleReady(); }
+	/** 0..1 — насколько смотрит в оптику. */
+	float GetAimAlpha() const { return AimAlpha; }
+	/** Сервер: патроны из коробки. */
+	void GiveAmmo(int32 Rounds);
+	/** Сервер: сбит с ног ударом лапы. */
+	void Knockdown(float Seconds);
+
+	static constexpr int32 MagazineSize = 5;
+
 	/** Сервер. */
 	void SetCarryingLog(bool bCarry);
 	void SetTorch(bool bTorch);
@@ -156,6 +173,66 @@ private:
 	void Interact();
 	void InteractReleased();
 	void ToggleFlashlight();
+	void FirePressed();
+	void AimPressed();
+	void AimReleased();
+	void ReloadPressed();
+	void UpdateRifle(float DeltaSeconds);
+	bool TraceShot(const FVector& Start, const FVector& Dir, FVector& OutHit, AActor*& OutActor, bool& bOutHead) const;
+
+	UFUNCTION(Server, Reliable)
+	void ServerFire(FVector_NetQuantize Start, FVector_NetQuantizeNormal Dir);
+
+	UFUNCTION(Server, Reliable)
+	void ServerReload();
+
+	UFUNCTION(Server, Reliable)
+	void ServerSetAiming(bool bNewAiming);
+
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastShotFx(FVector_NetQuantize Hit, bool bFlesh);
+
+	void FinishReload();
+
+	UPROPERTY(Replicated)
+	bool bHasRifle = true;
+
+	UPROPERTY(Replicated)
+	uint8 Ammo = MagazineSize;
+
+	UPROPERTY(Replicated)
+	uint8 ReserveAmmo = 10;
+
+	UPROPERTY(Replicated)
+	bool bReloading = false;
+
+	UPROPERTY(Replicated)
+	bool bAiming = false;
+
+	float AimAlpha = 0.f;
+	float Recoil = 0.f;
+	float MuzzleFlash = 0.f;
+	float NextShotTime = 0.f;
+	float ServerNextShotTime = 0.f;
+	FTimerHandle ReloadHandle;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USceneComponent> HeldRifleFP;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USceneComponent> HeldRifleTP;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UPointLightComponent> MuzzleLight;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> FireAction;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> AimAction;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> ReloadAction;
 	void UpdateCarried();
 	void UpdateSpeed();
 	void UpdateScreenEffects(float DeltaSeconds);

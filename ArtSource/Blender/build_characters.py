@@ -712,6 +712,403 @@ def ears_wide(size, tint):
     return make
 
 
+# ------------------------------------------------------------------ олени: гладкие, детальные модели
+
+from mathutils import noise as _noise  # noqa: E402
+
+
+def catmull(keys, n):
+    """n точек по кривой Катмулла—Рома через все ключи (ключ — кортеж чисел одной длины)."""
+    m = len(keys)
+    out = []
+    for i in range(n):
+        t = i / (n - 1) * (m - 1)
+        k = min(int(t), m - 2)
+        f = t - k
+        p0, p1, p2, p3 = keys[max(k - 1, 0)], keys[k], keys[k + 1], keys[min(k + 2, m - 1)]
+        out.append(tuple(0.5 * (2 * p1[j] + (p2[j] - p0[j]) * f + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * f * f
+                                + (3 * p1[j] - p0[j] - 3 * p2[j] + p3[j]) * f ** 3) for j in range(len(p1))))
+    return out
+
+
+class HiPart(Part):
+    """Гладкая часть: всё сглажено и подразделено (Catmull–Clark) — для высокополигональных зверей."""
+
+    def __init__(self, name, pivot, levels=1):
+        super().__init__(name, pivot)
+        self.levels = levels
+
+    def rings(self, rings, mat, caps=(True, True), **kw):
+        faces = []
+        for i in range(len(rings) - 1):
+            a, b = rings[i], rings[i + 1]
+            segs = len(a)
+            for k in range(segs):
+                f = self._face([a[k], a[(k + 1) % segs], b[(k + 1) % segs], b[k]])
+                if f:
+                    faces.append(f)
+        if caps[0] and len(set(rings[0])) > 2:
+            faces.append(self.bm.faces.new(list(reversed(rings[0]))))
+        if caps[1] and len(set(rings[-1])) > 2:
+            faces.append(self.bm.faces.new(rings[-1]))
+        bmesh.ops.recalc_face_normals(self.bm, faces=faces)
+        self.paint(faces, mat, **kw)
+        return faces
+
+    def sweep(self, keys, mat, segs=24, n=None, ref=(0, 0, 1), caps=(True, True), **kw):
+        """Гладкая трубка: keys — [(точка, (верх, низ, бок[, сужение сверху]))].
+        Сечение: «верх/низ» — радиусы вдоль ref (над и под осью), «бок» — поперёк."""
+        n = n or max(len(keys) * 4, 6)
+        flat = [tuple(p) + tuple(r) + ((0.0,) if len(r) < 4 else ()) for p, r in keys]
+        samples = catmull(flat, n)
+        pts = [V(s[:3]) for s in samples]
+        rings = []
+        for i, s in enumerate(samples):
+            d = (pts[min(i + 1, n - 1)] - pts[max(i - 1, 0)]).normalized()
+            r = V(ref)
+            u = r - d * r.dot(d)
+            if u.length < 1e-5:
+                u = V((0, 1, 0)) - d * d.y
+            u.normalize()
+            v = d.cross(u)
+            up, down, side, pinch = (max(0.0, x) for x in s[3:7])
+            if max(up, down, side) < 1e-5:
+                vert = self.bm.verts.new(pts[i])
+                rings.append([vert] * segs)
+                continue
+            ring = []
+            for k in range(segs):
+                a = 2 * math.pi * (k + 0.5) / segs
+                ca, sa = math.cos(a), math.sin(a)
+                w = side * (1.0 - pinch * max(0.0, ca) ** 2)
+                ring.append(self.bm.verts.new(pts[i] + u * ((up if ca >= 0 else down) * ca) + v * (w * sa)))
+            rings.append(ring)
+        return self.rings(rings, mat, caps, **kw)
+
+    def finish(self):
+        obj = super().finish()
+        me = obj.data
+        for name in ("sharp_edge", "sharp_face"):
+            attr = me.attributes.get(name)
+            if attr is not None:
+                me.attributes.remove(attr)
+        for p in me.polygons:
+            p.use_smooth = True
+        if self.levels:
+            mod = obj.modifiers.new("Subdiv", 'SUBSURF')
+            mod.levels = mod.render_levels = self.levels
+            mod.uv_smooth = 'PRESERVE_BOUNDARIES'
+            dg = bpy.context.evaluated_depsgraph_get()
+            new = bpy.data.meshes.new_from_object(obj.evaluated_get(dg))
+            obj.modifiers.clear()
+            old = obj.data
+            obj.data = new
+            bpy.data.meshes.remove(old)
+            new.name = obj.name
+            new.color_attributes.active_color_index = 0
+            new.color_attributes.render_color_index = 0
+        return obj
+
+
+class DeerShape:
+    """Пропорции: всё строится в координатах взрослого самца (благородный олень, ~1.15 м в холке),
+    а для самки и оленёнка пересчитывается: s — общий масштаб, leg — длина ног, head — размер головы."""
+
+    KNEE_Z = 0.86  # ниже — зона ног, выше — тело
+
+    def __init__(self, s=1.0, leg=1.0, head=1.0, width=1.0, neck=1.0, legw=1.0):
+        self.s, self.leg, self.head, self.width, self.neck, self.legw = s, leg, head, width, neck, legw
+        self.poll = None
+
+    def m(self, p):
+        x, y, z = p
+        zl = self.KNEE_Z
+        z2 = z * self.leg if z <= zl else zl * self.leg + (z - zl)
+        return V((x * self.s, y * self.s * self.width, z2 * self.s))
+
+    def h(self, p):
+        """Голова: вокруг затылка масштабируется ещё и head."""
+        return self.poll + (self.m(p) - self.poll) * self.head
+
+
+def coat_noise(co, scale=11.0):
+    return _noise.noise(V((co.x * scale + 3.1, co.y * scale - 1.7, co.z * scale + 0.4)))
+
+
+def build_deer(name, kind, P):
+    """kind: 'stag' | 'doe' | 'fawn'. P — цвета и формы (см. build_animals)."""
+    rig = name[3:]
+    S = DeerShape(**P["shape"])
+    m = S.m
+    sc = S.s
+    fur, dark, belly, rump, legc = P["fur"], P["dark"], P["belly"], P["rump"], P["legs"]
+
+    # ---------------- ключевые точки скелета (координаты самца)
+    shoulder, elbow, carpus = (0.37, 0.105, 0.84), (0.33, 0.112, 0.60), (0.35, 0.112, 0.33)
+    hip, stifle, hock = (-0.43, 0.1, 0.88), (-0.35, 0.115, 0.64), (-0.51, 0.106, 0.43)
+    neck_base = (0.47, 0.0, 0.99)
+    S.poll = m((0.71, 0.0, 1.53))
+    head_dir = V((math.cos(math.radians(-50)), 0, math.sin(math.radians(-50))))
+    head_up = V((-head_dir.z, 0, head_dir.x))
+
+    def hp(t, up=0.0, side=0.0):
+        """Точка головы: t — вдоль морды (0 затылок, 1 нос), up — к темени, side — вбок."""
+        return S.poll + (head_dir * (0.40 * t) + head_up * up + V((0, side, 0))) * sc * S.head
+
+    eye_l = hp(0.24, 0.035, 0.082)
+    joint(rig, "Body", -1, (0, 0, 0), name + "_Body")
+    joint(rig, "Neck", "Body", m(neck_base), name + "_Head")
+    joint(rig, "LegFL", "Body", m(shoulder), name + "_LegF")
+    joint(rig, "LegFL_Low", "LegFL", m(carpus), name + "_LegFLow")
+    joint(rig, "LegFR", "Body", mirror_y(m(shoulder)), name + "_LegF", mirror=True)
+    joint(rig, "LegFR_Low", "LegFR", mirror_y(m(carpus)), name + "_LegFLow", mirror=True)
+    joint(rig, "LegBL", "Body", m(hip), name + "_LegB")
+    joint(rig, "LegBL_Low", "LegBL", m(hock), name + "_LegBLow")
+    joint(rig, "LegBR", "Body", mirror_y(m(hip)), name + "_LegB", mirror=True)
+    joint(rig, "LegBR_Low", "LegBR", mirror_y(m(hock)), name + "_LegBLow", mirror=True)
+    joint(rig, "Eye_L", "Neck", eye_l)
+    joint(rig, "Eye_R", "Neck", mirror_y(eye_l))
+
+    def snow_back(loop):
+        n = loop.face.normal
+        return 0.32 * BA.smoothstep(0.72, 0.95, n.z) * (0.6 + 0.4 * coat_noise(loop.vert.co, 23.0))
+
+    top_ref = m((0, 0, 1.06))[2]
+
+    def body_coat(co):
+        c = fur
+        c = mix(c, belly, BA.smoothstep(m((0, 0, 0.74))[2], m((0, 0, 0.62))[2], co.z))           # светлое брюхо
+        c = mix(c, dark, 0.55 * BA.smoothstep(abs(co.y) / sc, 0.0, 0.05) * BA.smoothstep(top_ref - 0.06 * sc, top_ref, co.z))
+        if P.get("mane"):   # тёмная грива на груди у самца
+            c = mix(c, P["mane"], 0.8 * BA.smoothstep(0.42 * sc, 0.56 * sc, co.x))
+        d = (V((co.x, co.y * 1.25, co.z)) - m((-0.63, 0, 0.9))).length / sc       # светлое «зеркало» у хвоста
+        c = mix(c, dark, 0.5 * BA.smoothstep(0.24, 0.19, d) * BA.smoothstep(0.1, 0.17, d))
+        c = mix(c, rump, BA.smoothstep(0.17, 0.12, d))
+        if P.get("spots"):   # пятна оленёнка: три ряда вдоль хребта
+            x, z = co.x / sc, co.z / sc
+            row = (top_ref / sc - z - 0.05) / 0.07
+            if -0.4 < row < 2.6 and -0.52 < x < 0.42:
+                ri = round(row)
+                cx = (x + 0.5 + 0.045 * ri) / 0.095
+                dist = math.hypot((cx - round(cx)) * 0.095, (row - ri) * 0.07)
+                c = mix(c, P["spots"], BA.smoothstep(0.024, 0.014, dist))
+        k = 1.0 + 0.09 * coat_noise(co) + 0.04 * coat_noise(co, 41.0)
+        k *= 0.82 + 0.18 * BA.smoothstep(m((0, 0, 0.6))[2], m((0, 0, 0.85))[2], co.z)          # тень под брюхом
+        return shade(c, k)
+
+    # ---------------- тело
+    b = HiPart(name + "_Body", (0, 0, 0))
+    prof = [(-0.65, 0.93, 0.87, 0.02), (-0.63, 1.00, 0.75, 0.10), (-0.57, 1.04, 0.67, 0.155),
+            (-0.47, 1.065, 0.625, 0.175), (-0.33, 1.05, 0.635, 0.18), (-0.17, 1.03, 0.665, 0.185),
+            (0.00, 1.035, 0.635, 0.195), (0.16, 1.065, 0.585, 0.198), (0.30, 1.115, 0.555, 0.182),
+            (0.42, 1.135, 0.575, 0.16), (0.52, 1.085, 0.645, 0.13), (0.58, 0.985, 0.72, 0.09),
+            (0.61, 0.88, 0.80, 0.025)]
+    keys = []
+    for x, top, bot, hw in prof:
+        c = bot + 0.53 * (top - bot)
+        keys.append((m((x, 0, c)), ((top - c) * sc, (c - bot) * sc, hw * sc * S.width, 0.22)))
+    b.sweep(keys, "MI_Plain", segs=30, n=46, tint_fn=body_coat, snow=snow_back)
+    tail = [(m((-0.61, 0, 0.99)), (0.03 * sc, 0.03 * sc, 0.04 * sc)), (m((-0.665, 0, 0.94)), (0.035 * sc, 0.03 * sc, 0.035 * sc)),
+            (m((-0.70, 0, 0.86)), (0.025 * sc, 0.02 * sc, 0.025 * sc)), (m((-0.705, 0, 0.82)), (0.0, 0.0, 0.0))]
+    b.sweep(tail, "MI_Plain", segs=12, n=10, ref=(1, 0, 0), tint_fn=lambda co: mix(rump, dark, BA.smoothstep(-0.66 * sc, -0.69 * sc, co.x)))
+    b.finish()
+
+    # ---------------- шея и голова
+    neck_k = S.neck * sc
+    b = HiPart(name + "_Head", m(neck_base))
+    nb = [((0.40, 0, 0.93), (0.19, 0.17, 0.13)), ((0.50, 0, 1.08), (0.17, 0.15, 0.12)),
+          ((0.59, 0, 1.27), (0.135, 0.12, 0.10)), ((0.66, 0, 1.43), (0.11, 0.10, 0.09)),
+          ((0.70, 0, 1.53), (0.10, 0.10, 0.085))]
+    neck_keys = [(m(p), (r[0] * neck_k, r[1] * neck_k, r[2] * neck_k * S.width)) for p, r in nb]
+    neck_keys[-1] = (S.poll + head_dir * 0.04 * sc * S.head, (0.09 * sc * S.head,) * 2 + (0.08 * sc * S.head,))
+
+    def neck_coat(co):
+        c = P.get("neck_fur", fur)
+        throat = BA.smoothstep(0.0, 0.06 * sc, co.x - (co.z - m((0, 0, 0.9))[2]) * 0.45 - 0.5 * sc)
+        c = mix(c, belly, 0.0)
+        k = 1.0 + 0.09 * coat_noise(co) + 0.05 * coat_noise(co, 37.0)
+        return shade(mix(c, dark, 0.25 * throat), k)
+
+    b.sweep(neck_keys, "MI_Plain", segs=26, n=24, ref=(1, 0, 0), tint_fn=neck_coat, snow=snow_back)
+    if P.get("mane"):   # косматая грива на горле самца
+        r = random.Random(11)
+        for i in range(26):
+            t = i / 25.0
+            base = m((0.47 + 0.18 * t, r.uniform(-0.05, 0.05), 0.95 + 0.42 * t)) + V((0.12 * neck_k * (1 - 0.3 * t), 0, 0))
+            tip = base + V((0.02, r.uniform(-0.02, 0.02), -0.09 - 0.05 * (1 - t))) * sc
+            b.sweep([(base, (0.02 * sc, 0.02 * sc, 0.016 * sc)), (base * 0.5 + tip * 0.5, (0.012 * sc,) * 3), (tip, (0.0, 0.0, 0.0))],
+                    "MI_Plain", segs=6, n=5, ref=(1, 0, 0), tint=shade(mix(P["mane"], P.get("neck_fur", fur), 0.4), 0.9 + 0.2 * r.random()))
+
+    muzzle, lip = P["muzzle"], P["lip"]
+
+    def head_coat(co):
+        t = (co - S.poll).dot(head_dir) / (0.40 * sc * S.head)
+        u = (co - S.poll).dot(head_up) / (sc * S.head)
+        c = mix(P.get("face", fur), muzzle, BA.smoothstep(0.45, 0.75, t))
+        c = mix(c, dark, 0.35 * BA.smoothstep(0.02, 0.07, u) * BA.smoothstep(0.1, 0.4, t))      # тёмный лоб
+        c = mix(c, lip, BA.smoothstep(-0.02, -0.05, u) * BA.smoothstep(0.55, 0.8, t))            # светлые губы и подбородок
+        c = mix(c, BLACK, BA.smoothstep(0.9, 0.97, t) * BA.smoothstep(-0.03, 0.01, u))            # мокрый нос
+        k = 1.0 + 0.07 * coat_noise(co, 17.0)
+        return shade(c, k)
+
+    hk = [(-0.06, 0.045, 0.045, 0.045), (0.0, 0.085, 0.09, 0.085), (0.17, 0.088, 0.097, 0.092), (0.33, 0.074, 0.08, 0.072),
+          (0.52, 0.06, 0.066, 0.054), (0.72, 0.05, 0.056, 0.044), (0.9, 0.046, 0.048, 0.041), (0.985, 0.032, 0.034, 0.034),
+          (1.01, 0.0, 0.0, 0.0)]
+    hs = sc * S.head
+    b.sweep([(hp(t), (u * hs, d * hs, w * hs * min(1.0, S.width + 0.1), 0.15)) for t, u, d, w in hk], "MI_Plain",
+            segs=26, n=30, ref=tuple(head_up), tint_fn=head_coat)
+    # нижняя челюсть и щёки
+    b.sweep([(hp(0.12, -0.06), (0.04 * hs, 0.035 * hs, 0.06 * hs)), (hp(0.45, -0.055), (0.03 * hs, 0.03 * hs, 0.042 * hs)),
+             (hp(0.8, -0.045), (0.022 * hs, 0.022 * hs, 0.03 * hs)), (hp(0.92, -0.04), (0.0, 0.0, 0.0))],
+            "MI_Plain", segs=16, n=12, ref=tuple(head_up), tint_fn=head_coat)
+    for side in (1, -1):
+        eye = hp(0.24, 0.035, side * 0.075)
+        b.blob(eye, (0.026 * hs, 0.02 * hs, 0.024 * hs), "MI_Plain", segs=10, rings=8, tint=(0.015, 0.012, 0.01))
+        b.blob(eye + V((0, side * 0.004, 0.006)) * hs, (0.006 * hs,) * 3, "MI_Plain", segs=6, rings=4, tint=(0.75, 0.75, 0.72))
+        # светлое кольцо вокруг глаза и тёмная слёзная железа
+        b.sweep([(hp(0.205, 0.04, side * 0.074), (0.03 * hs, 0.03 * hs, 0.009 * hs)),
+                 (hp(0.24, 0.036, side * 0.072), (0.031 * hs, 0.031 * hs, 0.009 * hs)),
+                 (hp(0.275, 0.03, side * 0.07), (0.027 * hs, 0.027 * hs, 0.008 * hs))],
+                "MI_Plain", segs=12, n=6, ref=tuple(head_up), caps=(True, True), tint=P.get("eye_ring", mix(fur, lip, 0.45)))
+        b.sweep([(hp(0.29, 0.02, side * 0.066), (0.007 * hs,) * 3), (hp(0.38, 0.0, side * 0.058), (0.01 * hs,) * 3),
+                 (hp(0.44, -0.012, side * 0.05), (0.0, 0.0, 0.0))], "MI_Plain", segs=8, n=8, tint=(0.08, 0.06, 0.05))
+        # ноздри и линия рта
+        b.blob(hp(0.985, 0.0, side * 0.017), (0.008 * hs, 0.01 * hs, 0.012 * hs), "MI_Plain", segs=6, rings=4, tint=(0.0, 0.0, 0.0))
+        b.sweep([(hp(0.72, -0.05, side * 0.038), (0.004 * hs,) * 3), (hp(0.88, -0.045, side * 0.034), (0.004 * hs,) * 3),
+                 (hp(0.95, -0.04, side * 0.026), (0.0, 0.0, 0.0))], "MI_Plain", segs=6, n=6, tint=(0.05, 0.04, 0.035))
+        # уши: длинный изогнутый лист, внутри светлые
+        ear = P["ear"]
+        base = hp(0.06, 0.07, side * 0.06)
+        out = V((-0.35, side * 0.75, 0.6)).normalized()
+        cup = V((0.85, side * 0.25, 0.1)).normalized()
+        pts = []
+        for i in range(7):
+            t = i / 6
+            p = base + out * (ear * t) * hs / sc * sc + cup * (0.012 * math.sin(math.pi * t)) * hs
+            w = 0.05 * ear / 0.17 * math.sin(math.pi * min(1.0, t * 0.85 + 0.12)) ** 0.7 * (1.0 - 0.35 * t)
+            pts.append((p, (0.018 * hs * (1 - t) + 0.004 * hs, 0.01 * hs, max(w, 0.004) * hs if i < 6 else 0.0)))
+        faces = b.sweep(pts, "MI_Plain", segs=14, n=16, ref=tuple(cup), tint_fn=lambda co: shade(fur, 0.9))
+        for f in faces:
+            inside = f.normal.dot(cup) > 0.35
+            for loop in f.loops:
+                tt = (loop.vert.co - base).dot(out) / (ear * hs)
+                if inside:
+                    c = mix(mix(P["ear_in"], fur, BA.smoothstep(0.35, 0.0, tt) * 0.6), dark, BA.smoothstep(0.78, 1.0, tt))
+                else:
+                    c = mix(shade(fur, 0.95), dark, BA.smoothstep(0.85, 1.0, tt))
+                a = loop[b.col][3]
+                loop[b.col] = (c[0], c[1], c[2], a)
+    if P.get("antlers"):
+        antlers_red_deer(b, hp, hs, P["antlers"])
+    b.finish()
+
+    # ---------------- ноги
+    lw = sc * S.legw
+
+    def leg_coat(top_z):
+        def f(co):
+            c = mix(legc, fur, BA.smoothstep(top_z - 0.25 * sc, top_z, co.z))
+            c = mix(c, belly, 0.35 * BA.smoothstep(0.02 * sc, -0.0, co.y - m(carpus)[1] + 0.0) * 0.0)
+            return shade(c, 1.0 + 0.06 * coat_noise(co, 29.0))
+        return f
+
+    def hoof(part, fet, fwd_x):
+        """Пясть-путовая-копыто от путового сустава fet (координаты самца)."""
+        p = V(m(fet))
+        toe_top = m((fet[0] + 0.035, fet[1], 0.05))
+        part.sweep([(p, (0.026 * lw, 0.024 * lw, 0.022 * lw)), (p * 0.5 + V(toe_top) * 0.5, (0.02 * lw, 0.02 * lw, 0.019 * lw)),
+                    (toe_top, (0.022 * lw, 0.022 * lw, 0.022 * lw))], "MI_Plain", segs=16, n=10, ref=(1, 0, 0), tint=legc)
+        for t in (1, -1):    # раздвоенное копыто
+            c = V(toe_top) + V((0.012, t * 0.011, -0.03)) * lw
+            part.sweep([(c + V((-0.026, 0, 0.022)) * lw, (0.02 * lw, 0.016 * lw, 0.011 * lw)),
+                        (c + V((0.0, 0, 0.0)) * lw, (0.024 * lw, 0.02 * lw, 0.012 * lw)),
+                        (c + V((0.028, t * 0.002, -0.014)) * lw, (0.008 * lw, 0.006 * lw, 0.006 * lw)),
+                        (c + V((0.034, t * 0.003, -0.019)) * lw, (0.0, 0.0, 0.0))],
+                       "MI_Bone", segs=12, n=10, ref=(0, 0, 1), tint=(0.09, 0.075, 0.06))
+            part.blob(p + V((-0.028, t * 0.012, -0.012)) * lw, (0.012 * lw, 0.008 * lw, 0.01 * lw), "MI_Bone",
+                      segs=6, rings=4, tint=(0.07, 0.06, 0.05))   # прибылые копытца
+
+    # передняя: плечо → локоть → запястье (верх), запястье → копыто (низ)
+    b = HiPart(name + "_LegF", m(shoulder))
+    b.sweep([(m((shoulder[0] + 0.02, shoulder[1], 0.95)), (0.1 * lw, 0.1 * lw, 0.045 * lw)),
+             (m(shoulder), ((0.11 * lw), 0.1 * lw, 0.052 * lw)),
+             (m((0.33, 0.13, 0.72)), (0.085 * lw, 0.08 * lw, 0.058 * lw)),
+             (m(elbow), (0.07 * lw, 0.085 * lw, 0.05 * lw)),
+             (m((0.34, 0.12, 0.47)), (0.042 * lw, 0.04 * lw, 0.034 * lw)),
+             (m(carpus), (0.033 * lw, 0.03 * lw, 0.03 * lw))],
+            "MI_Plain", segs=20, n=22, ref=(1, 0, 0), tint_fn=leg_coat(m(elbow)[2]), snow=snow_back)
+    b.finish()
+    b = HiPart(name + "_LegFLow", m(carpus))
+    fet = (0.355, 0.116, 0.11)
+    b.sweep([(m((carpus[0], carpus[1], carpus[2] + 0.03)), (0.03 * lw, 0.03 * lw, 0.028 * lw)),
+             (m(carpus), (0.034 * lw, 0.032 * lw, 0.031 * lw)),
+             (m((0.352, 0.117, 0.25)), (0.02 * lw, 0.02 * lw, 0.017 * lw)),
+             (m((0.354, 0.116, 0.16)), (0.019 * lw, 0.019 * lw, 0.016 * lw)),
+             (m(fet), (0.026 * lw, 0.028 * lw, 0.022 * lw))],
+            "MI_Plain", segs=16, n=16, ref=(1, 0, 0), tint=legc)
+    hoof(b, fet, 1)
+    b.finish()
+
+    # задняя: бедро → колено → скакательный сустав (верх), скакательный → копыто (низ)
+    b = HiPart(name + "_LegB", m(hip))
+    b.sweep([(m((hip[0], hip[1], 0.98)), (0.13 * lw, 0.13 * lw, 0.055 * lw)),
+             (m(hip), (0.15 * lw, 0.15 * lw, 0.068 * lw)),
+             (m((-0.38, 0.115, 0.76)), (0.13 * lw, 0.12 * lw, 0.062 * lw)),
+             (m(stifle), (0.08 * lw, 0.09 * lw, 0.055 * lw)),
+             (m((-0.43, 0.12, 0.53)), (0.05 * lw, 0.065 * lw, 0.04 * lw)),
+             (m(hock), (0.032 * lw, 0.05 * lw, 0.03 * lw))],
+            "MI_Plain", segs=20, n=22, ref=(1, 0, 0), tint_fn=leg_coat(m(stifle)[2]), snow=snow_back)
+    b.finish()
+    b = HiPart(name + "_LegBLow", m(hock))
+    fet = (-0.47, 0.112, 0.11)
+    b.sweep([(m((hock[0] - 0.005, hock[1], hock[2] + 0.04)), (0.03 * lw, 0.05 * lw, 0.028 * lw)),
+             (m(hock), (0.032 * lw, 0.048 * lw, 0.03 * lw)),
+             (m((-0.495, 0.112, 0.33)), (0.022 * lw, 0.026 * lw, 0.018 * lw)),
+             (m((-0.48, 0.112, 0.2)), (0.019 * lw, 0.02 * lw, 0.016 * lw)),
+             (m(fet), (0.026 * lw, 0.028 * lw, 0.022 * lw))],
+            "MI_Plain", segs=16, n=18, ref=(1, 0, 0), tint=legc)
+    hoof(b, fet, 1)
+    b.finish()
+
+
+def antlers_red_deer(b, hp, hs, size):
+    """Рога марала: ствол уходит вверх-назад и загибается вперёд, надглазные отростки и корона наверху."""
+    base_col, tip_col = (0.33, 0.25, 0.17), (0.88, 0.84, 0.72)
+    k = size * hs * 0.82
+
+    def tine(points, r0):
+        n = len(points)
+        keys = []
+        for i, p in enumerate(points):
+            t = i / (n - 1)
+            r = r0 * (1 - t) ** 0.8 + (0.0 if i == n - 1 else 0.003 * k)
+            keys.append((p, (r, r, r)))
+        b.sweep(keys, "MI_Bone", segs=8, n=max(6, n * 2), tint_fn=lambda co, z0=points[0].z: mix(
+            base_col, tip_col, BA.smoothstep(z0, z0 + 0.25 * k, co.z) * 0.6 + 0.0))
+
+    for side in (1, -1):
+        root = hp(0.08, 0.085, side * 0.045)
+        def P(x, y, z):
+            return root + V((x, side * y, z)) * k
+        b.blob(root + V((0, 0, 0.012)) * k, (0.035 * k, 0.035 * k, 0.016 * k), "MI_Bone", segs=10, rings=6,
+               tint=(0.27, 0.2, 0.14))   # «розетка» у основания
+        beam = [P(0, 0, 0), P(-0.04, 0.07, 0.1), P(-0.1, 0.17, 0.25), P(-0.14, 0.26, 0.41), P(-0.12, 0.33, 0.57),
+                P(-0.06, 0.36, 0.7), P(0.01, 0.35, 0.79)]
+        keys = []
+        for i, p in enumerate(beam):
+            r = (0.034 - 0.019 * i / (len(beam) - 1)) * k
+            keys.append((p, (r, r, r * 0.9)))
+        b.sweep(keys, "MI_Bone", segs=10, n=22, tint_fn=lambda co, z0=root.z: mix(base_col, tip_col,
+                                                                                    BA.smoothstep(z0 + 0.5 * k, z0 + 0.85 * k, co.z)))
+        tine([P(-0.01, 0.04, 0.06), P(0.08, 0.06, 0.07), P(0.16, 0.07, 0.1), P(0.21, 0.07, 0.16)], 0.02 * k)   # надглазный
+        tine([P(-0.05, 0.1, 0.15), P(0.05, 0.12, 0.17), P(0.12, 0.13, 0.22)], 0.017 * k)                       # второй
+        tine([P(-0.14, 0.26, 0.41), P(-0.04, 0.28, 0.46), P(0.05, 0.29, 0.53)], 0.016 * k)                        # средний
+        tine([P(-0.06, 0.36, 0.7), P(-0.1, 0.4, 0.8), P(-0.11, 0.42, 0.88)], 0.013 * k)                           # корона
+        tine([P(-0.03, 0.36, 0.74), P(0.03, 0.4, 0.83), P(0.05, 0.41, 0.9)], 0.012 * k)
+        tine([P(0.01, 0.35, 0.79), P(0.06, 0.33, 0.87), P(0.07, 0.31, 0.93)], 0.011 * k)
+
+
+
 def build_animals():
     deer_fur = (0.44, 0.29, 0.17)
 
@@ -723,19 +1120,17 @@ def build_animals():
         b.blob(rump + V((-0.01, 0, 0.0)), (0.05, 0.1, 0.11), "MI_Plain", segs=6, rings=4, tint=(0.85, 0.82, 0.76))
         b.blob(rump + V((-0.03, 0, 0.04)), (0.04, 0.035, 0.07), "MI_Plain", segs=6, rings=4, tint=deer_fur)
 
-    stag = dict(
-        len=1.05, w=0.38, h=0.44, leg=0.78, leg_d=0.075, neck_len=0.52, neck_ang=60, neck_r=((0.13, 0.11), (0.08, 0.07)),
-        head=(0.34, 0.17, 0.19), fur=deer_fur, belly=(0.82, 0.76, 0.66), muzzle=(0.3, 0.2, 0.13),
-        ears=ears_wide(0.14, deer_fur), antlers=deer_antlers, tail=deer_tail, hoof=(0.1, 0.08, 0.06),
-        back=shade(deer_fur, 0.8), legs=(.214,.13,.079))
-    build_quadruped("SM_Deer", stag)
-    doe = dict(stag, len=.98, w=.33, h=.392, leg=.746, leg_d=.064, neck_ang=55, neck_len=.491,
-               neck_r=((.113,.092),(.069,.064)),head=(.30,.157,.178), fur=(.49,.32,.205),
-               antlers=None, ears=ears_wide(.155,(.45,.291,.178)))
-    build_quadruped("SM_Doe", doe)
-    build_quadruped("SM_Fawn", dict(doe,len=.724,w=.26,h=.313,leg=.573,leg_d=.053,
-                    neck_len=.316, neck_r=((.084,.067),(.058,.053)),head=(.209,.133,.157),
-                    fur=(.62,.338,.156),back=(.43,.211,.078),ears=ears_wide(.121,(.55,.32,.178))))
+    # Олени — высокополигональные (build_deer): самец-марал с рогами, самка, пятнистый оленёнок
+    stag_fur = (0.43, 0.34, 0.25)
+    deer_common = dict(dark=(0.2, 0.15, 0.11), belly=(0.62, 0.55, 0.45), rump=(0.86, 0.78, 0.6),
+                       legs=(0.3, 0.23, 0.17), muzzle=(0.36, 0.3, 0.24), lip=(0.8, 0.76, 0.68), ear_in=(0.62, 0.55, 0.47))
+    build_deer("SM_Deer", "stag", dict(deer_common, fur=stag_fur, neck_fur=(0.33, 0.25, 0.18), mane=(0.24, 0.18, 0.13),
+                                       face=(0.4, 0.32, 0.24), ear=0.17, antlers=0.88, shape=dict()))
+    build_deer("SM_Doe", "doe", dict(deer_common, fur=(0.47, 0.37, 0.27), face=(0.45, 0.36, 0.27), ear=0.185,
+                                     shape=dict(s=0.9, leg=1.0, head=0.95, width=0.88, neck=0.72, legw=0.9)))
+    build_deer("SM_Fawn", "fawn", dict(deer_common, fur=(0.56, 0.36, 0.21), face=(0.52, 0.35, 0.22),
+                                       dark=(0.3, 0.18, 0.1), spots=(0.92, 0.88, 0.8), ear=0.17,
+                                       shape=dict(s=0.62, leg=1.12, head=1.22, width=0.85, neck=0.68, legw=0.95)))
 
     elk_fur = (0.27, 0.19, 0.12)
 
@@ -839,6 +1234,72 @@ def build_rabbit():
 
 # ------------------------------------------------------------------ вывод
 
+
+# ------------------------------------------------------------------ охотничий карабин
+
+def build_rifle():
+    """SM_Rifle: карабин с продольно-скользящим затвором и оптикой. Начало координат — пистолетная рукоять,
+    ствол смотрит в +X, длина ~1.1 м. Ложа — орех, металл — воронёная сталь."""
+    wood, wood_dark = (0.42, 0.24, 0.12), (0.26, 0.14, 0.07)
+    steel, steel_hi = (0.13, 0.13, 0.14), (0.22, 0.22, 0.24)
+
+    def grain(co):
+        k = 0.85 + 0.15 * math.sin(co.x * 90.0 + 6.0 * coat_noise(co, 14.0))
+        return shade(mix(wood, wood_dark, BA.smoothstep(-0.02, -0.05, co.z) * 0.4), k)
+
+    b = HiPart("SM_Rifle", (0, 0, 0), levels=1)
+    # приклад → шейка → цевьё (одна гладкая ложа)
+    stock = [((-0.42, 0, -0.035), (0.055, 0.075, 0.021)), ((-0.36, 0, -0.03), (0.05, 0.072, 0.021)),
+             ((-0.22, 0, -0.02), (0.035, 0.05, 0.018)), ((-0.1, 0, -0.012), (0.026, 0.05, 0.016)), ((-0.04, 0, -0.006), (0.025, 0.05, 0.016)),
+             ((0.0, 0, 0.006), (0.024, 0.038, 0.017)), ((0.12, 0, 0.01), (0.022, 0.028, 0.017)),
+             ((0.34, 0, 0.012), (0.019, 0.022, 0.015)), ((0.46, 0, 0.014), (0.013, 0.012, 0.011)),
+             ((0.47, 0, 0.014), (0.0, 0.0, 0.0))]
+    b.sweep([(V(p), r) for p, r in stock], "MI_Plain", segs=16, n=40, tint_fn=grain)
+    b.sweep([(V((-0.44, 0, -0.035)), (0.06, 0.078, 0.023)), (V((-0.425, 0, -0.035)), (0.058, 0.077, 0.023))],
+            "MI_Plain", segs=16, n=4, tint=(0.05, 0.04, 0.04))                      # резиновый затыльник
+    # ствольная коробка, ствол, дульный срез
+    b.sweep([(V((0.0, 0, 0.032)), (0.016, 0.016, 0.016)), (V((0.2, 0, 0.032)), (0.016, 0.016, 0.016))],
+            "MI_CarPaint", segs=14, n=4, tint=steel)
+    b.sweep([(V((0.17, 0, 0.034)), (0.012, 0.012, 0.012)), (V((0.45, 0, 0.034)), (0.0105, 0.0105, 0.0105)),
+             (V((0.7, 0, 0.034)), (0.009, 0.009, 0.009)), (V((0.705, 0, 0.034)), (0.0, 0.0, 0.0))],
+            "MI_CarPaint", segs=14, n=10, tint=steel)
+    b.sweep([(V((0.69, 0, 0.034)), (0.004, 0.004, 0.004)), (V((0.706, 0, 0.034)), (0.004, 0.004, 0.004))],
+            "MI_Plain", segs=8, n=3, tint=(0.0, 0.0, 0.0))                          # канал ствола
+    # затвор: стебель, рукоять с шаром
+    b.sweep([(V((0.03, 0, 0.034)), (0.009, 0.009, 0.009)), (V((0.17, 0, 0.034)), (0.009, 0.009, 0.009))],
+            "MI_CarPaint", segs=10, n=4, tint=steel_hi)
+    b.sweep([(V((0.05, 0.01, 0.034)), (0.005, 0.005, 0.005)), (V((0.045, 0.045, 0.02)), (0.005, 0.005, 0.005)),
+             (V((0.04, 0.062, 0.01)), (0.004, 0.004, 0.004))], "MI_CarPaint", segs=8, n=6, ref=(1, 0, 0), tint=steel_hi)
+    b.blob(V((0.04, 0.066, 0.008)), (0.012, 0.012, 0.012), "MI_CarPaint", segs=8, rings=6, tint=steel_hi)
+    # спусковая скоба и крючок, магазин
+    b.sweep([(V((0.0, 0, -0.012)), (0.003, 0.003, 0.004)), (V((0.02, 0, -0.04)), (0.003, 0.003, 0.004)),
+             (V((0.06, 0, -0.038)), (0.003, 0.003, 0.004)), (V((0.075, 0, -0.012)), (0.003, 0.003, 0.004))],
+            "MI_CarPaint", segs=8, n=12, ref=(0, 1, 0), tint=steel)
+    b.sweep([(V((0.035, 0, -0.012)), (0.002, 0.002, 0.003)), (V((0.032, 0, -0.03)), (0.002, 0.002, 0.003))],
+            "MI_CarPaint", segs=6, n=4, ref=(1, 0, 0), tint=steel_hi)
+    b.box(V((0.11, 0, -0.012)), V((0.06, 0.026, 0.03)), "MI_CarPaint", tint=steel)
+    # оптический прицел на кольцах
+    scope = [((0.0, 0, 0.085), (0.021, 0.021, 0.021)), ((0.05, 0, 0.085), (0.021, 0.021, 0.021)),
+             ((0.09, 0, 0.085), (0.014, 0.014, 0.014)), ((0.19, 0, 0.085), (0.013, 0.013, 0.013)),
+             ((0.24, 0, 0.085), (0.024, 0.024, 0.024)), ((0.29, 0, 0.085), (0.024, 0.024, 0.024))]
+    b.sweep([(V(p), r) for p, r in scope], "MI_CarPaint", segs=18, n=22, caps=(True, True), tint=steel)
+    for x in (0.0, 0.29):
+        b.sweep([(V((x - 0.001, 0, 0.085)), (0.018, 0.018, 0.018)), (V((x + 0.001, 0, 0.085)), (0.018, 0.018, 0.018))],
+                "MI_Glow" if x > 0.1 else "MI_Plain", segs=14, n=3, tint=(0.05, 0.08, 0.1) if x > 0.1 else (0.02, 0.03, 0.04))
+    b.box(V((0.14, 0, 0.1)), V((0.012, 0.012, 0.018)), "MI_CarPaint", tint=steel)          # барабан поправок
+    for x in (0.06, 0.19):
+        b.sweep([(V((x, 0, 0.04)), (0.004, 0.004, 0.006)), (V((x, 0, 0.072)), (0.004, 0.004, 0.006))],
+                "MI_CarPaint", segs=8, n=3, ref=(1, 0, 0), tint=steel)
+        b.sweep([(V((x - 0.006, 0, 0.085)), (0.016, 0.016, 0.016)), (V((x + 0.006, 0, 0.085)), (0.016, 0.016, 0.016))],
+                "MI_CarPaint", segs=14, n=3, tint=steel_hi)
+    # антабки и ремень
+    b.blob(V((-0.33, 0, -0.07)), (0.006, 0.006, 0.006), "MI_CarPaint", segs=6, rings=4, tint=steel_hi)
+    b.blob(V((0.38, 0, -0.012)), (0.006, 0.006, 0.006), "MI_CarPaint", segs=6, rings=4, tint=steel_hi)
+    strap = [V((-0.33, 0, -0.075)), V((-0.15, 0, -0.1)), V((0.1, 0, -0.1)), V((0.3, 0, -0.05)), V((0.38, 0, -0.02))]
+    b.sweep([(p, (0.0025, 0.0025, 0.012)) for p in strap], "MI_Plain", segs=8, n=24, ref=(0, 1, 0), tint=(0.16, 0.1, 0.06))
+    b.finish()
+
+
 def write_rig_header():
     """RigLayout.h: суставы в сантиметрах Unreal (Y из Blender — с обратным знаком)."""
     lines = [
@@ -925,6 +1386,7 @@ def main():
     build_player()
     build_skinwalker()
     build_animals()
+    build_rifle()
     for obj in PARTS:
         BA.export(obj)
     info = {"mesh_materials": {o.name: [m.name for m in o.data.materials] for o in PARTS},
@@ -963,6 +1425,18 @@ def main():
         xs -= gap
     render(os.path.join(PREVIEW_DIR, "animals_0.png"), (7.5, -6.0, 2.6), (0, -3.0, 0.9), 32)
     render(os.path.join(PREVIEW_DIR, "animals_1.png"), (0.0, 4.5, 1.2), (0.0, -3.0, 0.7), 28)
+    clear()
+    for rig, y in (("Deer", 0.0), ("Doe", -1.6), ("Fawn", -2.9)):
+        place_rig(rig, (0, y, 0))
+    render(os.path.join(PREVIEW_DIR, "deer_0.png"), (3.6, 2.2, 1.5), (0.1, -1.3, 0.85), 30)
+    render(os.path.join(PREVIEW_DIR, "deer_1.png"), (0.0, 4.6, 1.0), (0.0, -1.3, 0.8), 30)
+    render(os.path.join(PREVIEW_DIR, "deer_2.png"), (1.75, 0.9, 1.65), (0.75, 0.0, 1.45), 40)
+    clear()
+    rifle = next(o for o in PARTS if o.name == "SM_Rifle").copy()
+    rifle.hide_render = False
+    bpy.context.scene.collection.objects.link(rifle)
+    rifle.location = (0, 0, 1.0)
+    render(os.path.join(PREVIEW_DIR, "rifle_0.png"), (0.15, -1.25, 1.18), (0.12, 0, 1.02), 42)
     print("HORHOR_CHARACTERS_OK", len(PARTS), "parts, tris:", sum(tris.values()), tris)
 
 

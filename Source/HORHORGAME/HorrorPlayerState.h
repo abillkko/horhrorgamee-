@@ -46,6 +46,12 @@ public:
 	/** Сервер: скинволкер забрал игрока. */
 	void SetTaken();
 
+	/** Этот игрок играет за скинволкера (его голос остальные не слышат). */
+	bool IsMonster() const { return bMonster; }
+
+	UPROPERTY(Replicated)
+	bool bMonster = false;
+
 	static FLinearColor GetParkaColor(int32 Index);
 
 	// ------------------------------------------------ голос для скинволкера

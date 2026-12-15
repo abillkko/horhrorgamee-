@@ -330,12 +330,20 @@ void AHorrorHUD::DrawHUD()
 		return;
 	}
 
+	if (const ASkinwalker* Monster = Cast<ASkinwalker>(GetOwningPawn()))
+	{
+		DrawMonster(Monster, Story);
+		DrawSubtitles(Story);
+		return;
+	}
+
 	const AHorrorCharacter* Character = Cast<AHorrorCharacter>(GetOwningPawn());
 	if (!Character || !Character->GetSurvival())
 	{
 		DrawSubtitles(Story);
 		return;
 	}
+	DrawRifle(Character);
 
 	if (MyState)
 	{
@@ -383,7 +391,7 @@ void AHorrorHUD::DrawHUD()
 	// Подсказка по управлению в начале
 	if (!Character->IsInCar() && GetWorld()->GetTimeSeconds() < 16.f && (!Story || Story->Stage == EStoryStage::Drive))
 	{
-		const FString Keys = TEXT("WASD — идти   Shift — бег   F — фонарик   E — действие   Esc — меню");
+		const FString Keys = TEXT("WASD — идти   Shift — бег   F — фонарик   E — действие   ЛКМ — выстрел   ПКМ — прицел   R — перезарядка");
 		const FVector2D Size = Measure(Keys, 0.9f * S);
 		Panel(Canvas->ClipX - Size.X - 32.f * S, 18.f * S, Size.X + 28.f * S, Size.Y + 12.f * S, 0.45f);
 		Text(Keys, Canvas->ClipX - Size.X - 18.f * S, 24.f * S, HudDim, 0.9f * S, false);
@@ -505,6 +513,139 @@ void AHorrorHUD::DrawCrosshair(bool bActive)
 	const FLinearColor C = bActive ? FLinearColor(1.f, 0.9f, 0.7f, 0.95f) : FLinearColor(1.f, 1.f, 1.f, 0.45f);
 	DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.5f), Canvas->ClipX * 0.5f - Size * 0.5f - 1.f, Canvas->ClipY * 0.5f - Size * 0.5f - 1.f, Size + 2.f, Size + 2.f);
 	DrawRect(C, Canvas->ClipX * 0.5f - Size * 0.5f, Canvas->ClipY * 0.5f - Size * 0.5f, Size, Size);
+}
+
+void AHorrorHUD::DrawRifle(const AHorrorCharacter* Character)
+{
+	if (!Character->HasRifle() || Character->IsInCar())
+	{
+		return;
+	}
+	const float S = UI();
+	const float Aim = Character->GetAimAlpha();
+	if (Aim > 0.6f && Character->IsRifleReady())
+	{
+		// Оптика: всё вокруг круга — чёрное, тонкая сетка и красная точка
+		const float A = FMath::Clamp((Aim - 0.6f) / 0.3f, 0.f, 1.f);
+		const float CX = Canvas->ClipX * 0.5f;
+		const float CY = Canvas->ClipY * 0.5f;
+		const float R = Canvas->ClipY * 0.46f;
+		const FLinearColor Black(0.f, 0.f, 0.f, A);
+		DrawRect(Black, 0.f, 0.f, Canvas->ClipX, CY - R);
+		DrawRect(Black, 0.f, CY + R, Canvas->ClipX, Canvas->ClipY - CY - R + 1.f);
+		const int32 Strips = FMath::Clamp(FMath::RoundToInt(R), 120, 600); // по полоске на пиксель — край круга гладкий
+		const float H = 2.f * R / Strips;
+		for (int32 i = 0; i < Strips; ++i)
+		{
+			const float Y = CY - R + i * H;
+			const float Dy = (Y + H * 0.5f) - CY;
+			const float Half = FMath::Sqrt(FMath::Max(0.f, R * R - Dy * Dy));
+			DrawRect(Black, 0.f, Y, CX - Half, H + 0.5f);
+			DrawRect(Black, CX + Half, Y, Canvas->ClipX - CX - Half, H + 0.5f);
+		}
+		const FLinearColor Line(0.f, 0.f, 0.f, 0.85f * A);
+		DrawRect(Line, CX - R, CY - 1.f, R - 26.f * S, 2.f);
+		DrawRect(Line, CX + 26.f * S, CY - 1.f, R - 26.f * S, 2.f);
+		DrawRect(Line, CX - 1.f, CY + 26.f * S, 2.f, R - 26.f * S);
+		DrawRect(Line, CX - 1.f, CY - R, 2.f, R - 26.f * S);
+		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.6f * A), CX - R, CY - 0.5f, 2.f * R, 1.f);
+		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.6f * A), CX - 0.5f, CY - R, 1.f, 2.f * R);
+		DrawRect(FLinearColor(0.9f, 0.1f, 0.05f, A), CX - 2.f * S, CY - 2.f * S, 4.f * S, 4.f * S);
+	}
+	if (!Character->IsRifleReady())
+	{
+		return;
+	}
+	// Патроны: в магазине — значками, в запасе — числом
+	const float W = 210.f * S;
+	const float X = Canvas->ClipX - W - 24.f * S;
+	const float Y = Canvas->ClipY - 96.f * S;
+	Panel(X, Y, W, 72.f * S, 0.55f);
+	Text(TEXT("Карабин"), X + 12.f * S, Y + 8.f * S, HudDim, 0.8f * S, false);
+	for (int32 i = 0; i < AHorrorCharacter::MagazineSize; ++i)
+	{
+		const bool bLoaded = i < Character->GetAmmo();
+		DrawRect(bLoaded ? FLinearColor(0.85f, 0.65f, 0.3f) : FLinearColor(1.f, 1.f, 1.f, 0.12f), X + 14.f * S + i * 16.f * S, Y + 34.f * S, 8.f * S, 26.f * S);
+	}
+	const FString Reserve = Character->IsReloading() ? TEXT("перезарядка…") : FString::Printf(TEXT("+%d"), Character->GetReserveAmmo());
+	Text(Reserve, X + 104.f * S, Y + 36.f * S, Character->IsReloading() ? HudFire : (Character->GetReserveAmmo() == 0 ? HudRed : HudText), 0.95f * S, false);
+	if (Character->GetAmmo() == 0 && Character->GetReserveAmmo() == 0)
+	{
+		TextCentered(TEXT("Патроны кончились — ищи ящики охотников (зелёный огонёк)"), Canvas->ClipY * 0.8f, HudRed, 0.95f * S);
+	}
+}
+
+void AHorrorHUD::DrawMonster(const ASkinwalker* Monster, const AHorrorGameState* Story)
+{
+	const float S = UI();
+	DrawRect(FLinearColor(0.25f, 0.f, 0.f, 0.12f), 0.f, 0.f, Canvas->ClipX, Canvas->ClipY);
+	if (Monster->GetState() == ESkinwalkerState::Dying)
+	{
+		TextCentered(TEXT("ШКУРА ГОРИТ"), Canvas->ClipY * 0.3f, HudRed, 2.2f * S);
+		return;
+	}
+	// Чутьё: видит людей сквозь лес — одиноких красным
+	TArray<const AHorrorCharacter*> People;
+	for (TActorIterator<AHorrorCharacter> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsInCar() && It->GetSurvivorState() != ESurvivorState::Dragged)
+		{
+			People.Add(*It);
+		}
+	}
+	for (const AHorrorCharacter* P : People)
+	{
+		const float Dist = Monster->GetDistanceTo(P);
+		if (Dist > 9000.f)
+		{
+			continue;
+		}
+		float Nearest = 1.e9f;
+		for (const AHorrorCharacter* O : People)
+		{
+			if (O != P) Nearest = FMath::Min(Nearest, P->GetDistanceTo(O));
+		}
+		const bool bAlone = Nearest > 2000.f;
+		const FVector Screen = Project(P->GetActorLocation() + FVector(0.f, 0.f, 110.f));
+		if (Screen.Z <= 0.f)
+		{
+			continue;
+		}
+		const float Pulse = 0.6f + 0.4f * FMath::Sin(GetWorld()->GetTimeSeconds() * (bAlone ? 7.f : 3.f));
+		const FLinearColor C = bAlone ? FLinearColor(1.f, 0.15f, 0.1f, Pulse) : FLinearColor(0.8f, 0.7f, 0.6f, 0.45f);
+		const float Size = (bAlone ? 9.f : 6.f) * S;
+		DrawRect(C, Screen.X - Size * 0.5f, Screen.Y - Size * 0.5f, Size, Size);
+		Text(FString::Printf(TEXT("%s%.0f м"), bAlone ? TEXT("один · ") : TEXT(""), Dist / 100.f), Screen.X + 8.f * S, Screen.Y - 9.f * S, C, 0.75f * S);
+	}
+
+	// Состояние и здоровье
+	FString Form;
+	switch (Monster->GetState())
+	{
+	case ESkinwalkerState::AnimalForm: Form = FString::Printf(TEXT("в шкуре зверя (%s)"), *HorrorArt::AnimalName(Monster->GetAnimalKind())); break;
+	case ESkinwalkerState::Disguised: Form = TEXT("в облике забранного — подойди к ним как свой"); break;
+	case ESkinwalkerState::Dragging: Form = TEXT("тащишь добычу — уноси подальше от остальных"); break;
+	case ESkinwalkerState::Fleeing: Form = TEXT("ранен — уходи в темноту"); break;
+	default: Form = TEXT("в своём облике"); break;
+	}
+	Panel(18.f * S, 18.f * S, 420.f * S, 92.f * S, 0.6f);
+	Text(TEXT("ТЫ — СКИНВОЛКЕР"), 32.f * S, 26.f * S, HudRed, 1.1f * S, false);
+	Text(Form, 32.f * S, 54.f * S, HudText, 0.8f * S, false);
+	Bar(32.f * S, 84.f * S, 390.f * S, 8.f * S, Monster->GetHealthAlpha(), HudRed, Monster->GetHealthAlpha() < 0.3f);
+
+	const float Hunt = Monster->GetHuntCountdown();
+	if (Hunt > 0.f)
+	{
+		TextCentered(FString::Printf(TEXT("Хватать можно через %.0f с — пока пугай, подражай голосам, прячься"), Hunt), 22.f * S, HudDim, 0.9f * S);
+	}
+	TextCentered(TEXT("Огня боишься. Пули тебя только ранят. Отбившихся от группы можно утащить."), Canvas->ClipY - 92.f * S, HudDim, 0.8f * S);
+	const FString Keys = FString::Printf(TEXT("ЛКМ — удар/схватить%s   Пробел — прыжок%s   F — зверь   G — чужой облик%s   Q — голос   R — вой   Shift — бег"),
+		Monster->GetAttackCooldown() > 0.f ? TEXT(" …") : TEXT(""),
+		Monster->GetPounceCooldown() >= 0.5f ? *FString::Printf(TEXT(" (%.0f)"), FMath::CeilToFloat(Monster->GetPounceCooldown())) : TEXT(""),
+		Monster->HasStolenSkin() ? TEXT("") : TEXT(" (нет)"));
+	const FVector2D Size = Measure(Keys, 0.82f * S);
+	Panel((Canvas->ClipX - Size.X) * 0.5f - 12.f * S, Canvas->ClipY - 60.f * S, Size.X + 24.f * S, Size.Y + 12.f * S, 0.5f);
+	TextCentered(Keys, Canvas->ClipY - 54.f * S, HudText, 0.82f * S);
 }
 
 void AHorrorHUD::DrawPrompt(const AHorrorCharacter* Character, const AHorrorGameState* Story)

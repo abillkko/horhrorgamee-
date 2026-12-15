@@ -338,11 +338,11 @@ def apply_mapping(m, x, y):
     return sx * x, sy * y
 
 
-def detect_mapping(terrain, probes):
+def detect_mapping(terrain, probes, half=200.0):
     data = unreal.ProceduralMeshLibrary.get_section_from_static_mesh(terrain, 0, 0)
     verts = data[0]
     max_abs = max(max(abs(v.x), abs(v.y)) for v in verts)
-    scale = max_abs / 200.0
+    scale = max_abs / half
     grid = {}
     for v in verts:
         grid[(round(v.x / 10.0), round(v.y / 10.0))] = v.z
@@ -465,7 +465,8 @@ def build_level(meshes, layout, placer):
 
     # навигация для скинволкера: объём на всю карту, сетка строится в игре (RuntimeGeneration=Dynamic)
     nav = spawn(eas, unreal.NavMeshBoundsVolume, unreal.Vector(0, 0, 0))
-    nav.set_actor_scale3d(unreal.Vector(195.0, 195.0, 80.0))
+    half = layout.get("half", 200.0)
+    nav.set_actor_scale3d(unreal.Vector(half * 0.975, half * 0.975, 220.0))
     nav.set_actor_label("NavBounds")
 
     snow_cls = unreal.load_class(None, "/Script/HORHORGAME.Snowfall")
@@ -486,7 +487,7 @@ def main():
         materials = make_materials(layout)
         meshes = {name: import_mesh(name, materials, layout["mesh_materials"][name]) for name in MESHES}
         log("imported %d meshes" % len(meshes))
-        scale, mapping = detect_mapping(meshes["SM_Terrain"], layout["probes"])
+        scale, mapping = detect_mapping(meshes["SM_Terrain"], layout["probes"], layout.get("half", 200.0))
         build_level(meshes, layout, Placer(scale, mapping))
         eal.save_directory("/Game", only_if_is_dirty=False, recursive=True)
         log("BUILD_MAP_OK")

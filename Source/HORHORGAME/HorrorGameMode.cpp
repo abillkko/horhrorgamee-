@@ -1,4 +1,5 @@
 #include "HorrorGameMode.h"
+#include "Kismet/GameplayStatics.h"
 
 #include "HorrorCar.h"
 #include "HorrorCharacter.h"
@@ -26,7 +27,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogHorrorGame, Log, All);
 
 namespace
 {
-	constexpr float PlayArea = 14500.f;     // дальше — склоны гор по краю карты
+	constexpr float PlayArea = 58000.f;     // карта 1.28 км; дальше — горы по краю
 	constexpr float TownRadius = 3500.f;    // въехали в посёлок
 
 	FString MeshNameOf(const UPrimitiveComponent* Comp)
@@ -134,6 +135,29 @@ void AHorrorGameMode::StartPlay()
 	}
 }
 
+FString AHorrorGameMode::InitNewPlayer(APlayerController* NewPlayerController, const FUniqueNetIdRepl& UniqueId,
+	const FString& Options, const FString& Portal)
+{
+	const FString Result = Super::InitNewPlayer(NewPlayerController, UniqueId, Options, Portal);
+	// Кто-то пришёл играть за скинволкера (?Monster=1). Чудовище одно — второй будет человеком.
+	// Для автотестов: -PlayMonster — первый вошедший играет за чудовище
+	const bool bWants = UGameplayStatics::HasOption(Options, TEXT("Monster"))
+		|| (FParse::Param(FCommandLine::Get(), TEXT("PlayMonster")) && GameState && GameState->PlayerArray.Num() <= 1);
+	AHorrorPlayerState* PS = NewPlayerController ? NewPlayerController->GetPlayerState<AHorrorPlayerState>() : nullptr;
+	if (bWants && PS && !UHorrorGameInstance::IsMenuWorld(GetWorld()))
+	{
+		bool bTaken = false;
+		for (const APlayerState* Other : GameState->PlayerArray)
+		{
+			const AHorrorPlayerState* HPS = Cast<AHorrorPlayerState>(Other);
+			bTaken |= HPS && HPS != PS && HPS->IsMonster();
+		}
+		PS->bMonster = !bTaken;
+		UE_LOG(LogHorrorGame, Display, TEXT("Player wants to be the skinwalker: %s"), bTaken ? TEXT("already taken") : TEXT("yes"));
+	}
+	return Result;
+}
+
 bool AHorrorGameMode::PlayerCanRestart_Implementation(APlayerController* Player)
 {
 	const AHorrorPlayerState* PS = Player ? Player->GetPlayerState<AHorrorPlayerState>() : nullptr;
@@ -141,11 +165,21 @@ bool AHorrorGameMode::PlayerCanRestart_Implementation(APlayerController* Player)
 	{
 		return false; // забранные не возрождаются
 	}
+	if (PS && PS->IsMonster() && bMonsterSpawned && !Player->GetPawn())
+	{
+		return false; // чудовище сгорело — второй жизни нет
+	}
 	return Super::PlayerCanRestart_Implementation(Player);
 }
 
 void AHorrorGameMode::RestartPlayer(AController* NewPlayer)
 {
+	const AHorrorPlayerState* MonsterState = NewPlayer ? NewPlayer->GetPlayerState<AHorrorPlayerState>() : nullptr;
+	if (MonsterState && MonsterState->IsMonster() && !UHorrorGameInstance::IsMenuWorld(GetWorld()))
+	{
+		SpawnMonsterPlayer(Cast<APlayerController>(NewPlayer));
+		return;
+	}
 	Super::RestartPlayer(NewPlayer);
 	// Начинаем в машине на дороге (в автотестах — снаружи, если не просили иначе)
 	const TCHAR* Cmd = FCommandLine::Get();
@@ -285,6 +319,7 @@ void AHorrorGameMode::SetupStory()
 	}
 	PlaceNotes();
 	SpawnAnimals();
+	PlaceAmmo();
 
 	// Две бочки с огнём посреди посёлка — погреться
 	for (int32 k = 0; k < 2; ++k)
@@ -566,11 +601,11 @@ void AHorrorGameMode::SpawnAnimals()
 		float MinDist; // от посёлка и машины
 	};
 	const FGroup Plan[] = {
-		{ EAnimalKind::Deer, 7, 6, 2400.f },
-		{ EAnimalKind::Rabbit, 8, 1, 2500.f },
-		{ EAnimalKind::Fox, 3, 1, 3000.f },
-		{ EAnimalKind::Elk, 2, 1, 4500.f },
-		{ EAnimalKind::Wolf, 1, 3, 6000.f },
+		{ EAnimalKind::Deer, 14, 6, 2400.f },
+		{ EAnimalKind::Rabbit, 18, 1, 2500.f },
+		{ EAnimalKind::Fox, 8, 1, 3000.f },
+		{ EAnimalKind::Elk, 6, 1, 4500.f },
+		{ EAnimalKind::Wolf, 3, 3, 6000.f },
 	};
 	const bool bTest = FParse::Param(FCommandLine::Get(), TEXT("AnimalTest"));
 	FVector TestAnchor = CarStart;
@@ -610,7 +645,7 @@ void AHorrorGameMode::SpawnAnimals()
 			for (int32 m = 0; m < G.PerGroup; ++m)
 			{
 				const float Half = HorrorArt::AnimalCapsuleHalfHeight(G.Kind);
-				FVector Spot;
+				FVector Spot = FVector::ZeroVector;
 				bool bFree = false;
 				for (int32 Attempt = 0; Attempt < 36 && !bFree; ++Attempt)
 				{
@@ -646,6 +681,103 @@ void AHorrorGameMode::SpawnAnimals()
 		}
 	}
 	UE_LOG(LogHorrorGame, Display, TEXT("Story: %d animals in the forest, %d deer"), Spawned, DeerCount);
+}
+
+void AHorrorGameMode::SpawnMonsterPlayer(APlayerController* PC)
+{
+	if (!PC)
+	{
+		return;
+	}
+	// Уже бродит скинволкер под управлением ИИ — игрок вселяется в него
+	ASkinwalker* Monster = nullptr;
+	for (TActorIterator<ASkinwalker> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsPlayerControlled() && It->GetState() != ESkinwalkerState::Dying)
+		{
+			Monster = *It;
+			break;
+		}
+	}
+	if (!Monster)
+	{
+		// Иначе — в лесу, подальше от машины и посёлка
+		FVector Spot = CarStart + FVector(0.f, 9000.f, 0.f);
+		Spot.Z += 500.f;
+		const FVector Center = CarStart.IsZero() ? FVector::ZeroVector : CarStart;
+		for (int32 Try = 0; Try < 40; ++Try)
+		{
+			const FVector Dir = FRotator(0.f, FMath::FRandRange(0.f, 360.f), 0.f).Vector();
+			FVector Candidate = Center + Dir * FMath::FRandRange(8000.f, 12000.f);
+			if (FMath::Abs(Candidate.X) < PlayArea && FMath::Abs(Candidate.Y) < PlayArea && IsFarFromHouses(Candidate, 4000.f)
+				&& FindGround(Candidate, Spot))
+			{
+				break;
+			}
+		}
+		const FTransform T((Center - Spot).GetSafeNormal2D().Rotation(), Spot + FVector(0.f, 0.f, 60.f));
+		Monster = GetWorld()->SpawnActorDeferred<ASkinwalker>(ASkinwalker::StaticClass(), T, nullptr, nullptr,
+			ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
+		if (!Monster)
+		{
+			return;
+		}
+		Monster->AutoPossessAI = EAutoPossessAI::Disabled;
+		Monster->FinishSpawning(T);
+	}
+	if (AController* OldAI = Monster->GetController())
+	{
+		OldAI->UnPossess();
+		OldAI->Destroy();
+	}
+	PC->Possess(Monster);
+	PC->ClientSetRotation(Monster->GetActorRotation());
+	bMonsterSpawned = true;
+	UE_LOG(LogHorrorGame, Display, TEXT("A player is the skinwalker at %s"), *Monster->GetActorLocation().ToCompactString());
+}
+
+void AHorrorGameMode::PlaceAmmo()
+{
+	int32 Placed = 0;
+	auto Drop = [this, &Placed](const FVector& Near, float Spread)
+	{
+		for (int32 Try = 0; Try < 10; ++Try)
+		{
+			FVector Spot;
+			const FVector P = Near + FRotator(0.f, FMath::FRandRange(0.f, 360.f), 0.f).Vector() * FMath::FRandRange(0.f, Spread);
+			if (FindGround(P, Spot))
+			{
+				SpawnInteractable((int32)EInteractKind::Ammo, Placed++, Spot - FVector(0.f, 0.f, 140.f), FRotator(0.f, FMath::FRandRange(0.f, 360.f), 0.f));
+				return;
+			}
+		}
+	};
+	// У машины — запас из багажника
+	if (!CarStart.IsZero())
+	{
+		Drop(CarStart + FVector(-500.f, 250.f, 0.f), 150.f);
+	}
+	// В посёлке — у трёх домов
+	for (int32 i = 0; i < Houses.Num() && i < 9; i += 3)
+	{
+		Drop(Houses[i]->GetActorLocation(), 900.f);
+	}
+	// В хижине деда — на столе рядом с дневником
+	if (Cabin)
+	{
+		const FVector OnTable = Cabin->GetActorTransform().TransformPosition(ACabin::JournalSpot() + FVector(0.f, 45.f, 0.f));
+		SpawnInteractable((int32)EInteractKind::Ammo, Placed++, OnTable, Cabin->GetActorRotation());
+	}
+	// Тайники охотников по всему лесу — ради них стоит уходить далеко
+	for (int32 k = 0; k < 14; ++k)
+	{
+		const FVector P(FMath::FRandRange(-PlayArea, PlayArea) * 0.92f, FMath::FRandRange(-PlayArea, PlayArea) * 0.92f, 0.f);
+		if (IsFarFromHouses(P, 5000.f))
+		{
+			Drop(P, 300.f);
+		}
+	}
+	UE_LOG(LogHorrorGame, Display, TEXT("Story: %d ammo boxes"), Placed);
 }
 
 AStoryInteractable* AHorrorGameMode::SpawnInteractable(int32 Kind, int32 Index, const FVector& Location, const FRotator& Rotation)
@@ -1069,6 +1201,13 @@ bool AHorrorGameMode::HandleInteract(AHorrorCharacter* Who, AStoryInteractable* 
 		return true;
 	}
 
+	case EInteractKind::Ammo:
+		Who->GiveAmmo(5);
+		Story->MulticastSfx(ESfx::Bolt, Item->GetActorLocation(), false, 0.6f, 1200.f);
+		SayLine(TEXT(""), FString::Printf(TEXT("%s нашёл патроны."), *Name), 3.f);
+		Item->Destroy();
+		return true;
+
 	case EInteractKind::Journal:
 		ShowReadable(Who, StoryText::JournalTitle(), StoryText::JournalBody());
 		Story->MulticastSfx(ESfx::Paper, Item->GetActorLocation(), false, 1.f, 1200.f);
@@ -1347,7 +1486,7 @@ void AHorrorGameMode::CheckAllTaken()
 	for (const APlayerState* PS : GameState->PlayerArray)
 	{
 		const AHorrorPlayerState* HPS = Cast<AHorrorPlayerState>(PS);
-		if (HPS && !HPS->IsTaken())
+		if (HPS && !HPS->IsTaken() && !HPS->IsMonster())
 		{
 			return;
 		}

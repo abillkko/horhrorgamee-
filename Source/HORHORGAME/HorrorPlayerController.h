@@ -27,8 +27,8 @@ public:
 	bool IsMenuOpen() const { return MenuWidget.IsValid(); }
 	bool IsMainMenu() const { return bMainMenuOpen; }
 
-	void HostGame();
-	void JoinGame(const FString& Address);
+	void HostGame(bool bAsMonster = false);
+	void JoinGame(const FString& Address, bool bAsMonster = false);
 	void LeaveToMenu();
 	void QuitGame();
 

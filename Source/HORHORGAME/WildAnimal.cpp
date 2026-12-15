@@ -14,7 +14,7 @@
 
 namespace
 {
-	constexpr float AnimalMapHalfSize = 15000.f;
+	constexpr float AnimalMapHalfSize = 59000.f;
 }
 
 AWildAnimal::AWildAnimal()
@@ -54,6 +54,7 @@ void AWildAnimal::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
 	DOREPLIFETIME(AWildAnimal, Kind);
 	DOREPLIFETIME_CONDITION(AWildAnimal, DeerVariant, COND_InitialOnly);
 	DOREPLIFETIME(AWildAnimal, bGrazing);
+	DOREPLIFETIME(AWildAnimal, bDead);
 }
 
 void AWildAnimal::BeginPlay()
@@ -113,16 +114,47 @@ float AWildAnimal::FleeRadius() const
 	}
 }
 
+void AWildAnimal::Kill(const FVector& From)
+{
+	if (!HasAuthority() || bDead)
+	{
+		return;
+	}
+	bDead = true;
+	StopMoving();
+	GetCharacterMovement()->DisableMovement();
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+	OnRep_Dead();
+	SetLifeSpan(120.f);
+}
+
+void AWildAnimal::OnRep_Dead()
+{
+	if (bDead && VisualRoot)
+	{
+		// Заваливается на бок
+		VisualRoot->SetRelativeRotation(VisualRoot->GetRelativeRotation() + FRotator(0.f, 0.f, 84.f));
+		VisualRoot->AddRelativeLocation(FVector(0.f, 0.f, -HorrorArt::AnimalCapsuleHalfHeight(Kind) * 0.45f));
+		SetActorTickEnabled(false);
+	}
+}
+
 void AWildAnimal::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (bDead)
+	{
+		return;
+	}
 	if (GetNetMode() != NM_DedicatedServer)
 	{
 		const APlayerController* PC = GetWorld()->GetFirstPlayerController();
 		const AActor* Viewer = PC ? PC->GetViewTarget() : nullptr;
 		const float Distance = Viewer ? GetDistanceTo(Viewer) : 0.f;
 		AnimationTime += DeltaSeconds;
-		if (Distance < 4000.f || (Distance < 9500.f && AnimationTime >= .09f))
+		// Не видно на экране — не анимируем (кроме совсем близких: их тень и звук рядом)
+		const bool bVisible = Distance < 1500.f || WasRecentlyRendered(0.3f);
+		if (bVisible && (Distance < 4000.f || (Distance < 9500.f && AnimationTime >= .09f)))
 		{
 			HorrorArt::AnimateAnimal(Rig, GetVelocity().Size2D(), FMath::Min(.12f, AnimationTime), bGrazing);
 			AnimationTime = 0.f;
@@ -136,6 +168,31 @@ void AWildAnimal::Tick(float DeltaSeconds)
 		}
 	}
 	if (!HasAuthority())
+	{
+		return;
+	}
+	// Далеко от всех людей и чудовища — спит: не думает и не двигается (карта большая)
+	DormantCheck -= DeltaSeconds;
+	if (DormantCheck <= 0.f)
+	{
+		DormantCheck = FMath::FRandRange(0.8f, 1.2f);
+		bool bNear = false;
+		for (TActorIterator<APawn> It(GetWorld()); It && !bNear; ++It)
+		{
+			bNear = (It->IsA<AHorrorCharacter>() || It->IsA<ASkinwalker>())
+				&& FVector::DistSquared2D(It->GetActorLocation(), GetActorLocation()) < FMath::Square(15000.f);
+		}
+		if (bNear == bDormant)
+		{
+			bDormant = !bNear;
+			GetCharacterMovement()->SetComponentTickEnabled(bNear);
+			if (bDormant)
+			{
+				StopMoving();
+			}
+		}
+	}
+	if (bDormant)
 	{
 		return;
 	}

@@ -33,6 +33,10 @@ public:
 	/** Сервер: напугать (например, рядом закричал скинволкер). */
 	void Scare(const FVector& From);
 
+	/** Сервер: подстрелен из карабина. */
+	void Kill(const FVector& From);
+	bool IsDead() const { return bDead; }
+
 private:
 	enum class EMode : uint8 { Wander, Graze, Flee, Watch };
 
@@ -44,6 +48,12 @@ private:
 
 	UPROPERTY(Replicated)
 	bool bGrazing = false;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Dead)
+	bool bDead = false;
+
+	UFUNCTION()
+	void OnRep_Dead();
 
 	UPROPERTY(VisibleAnywhere, Category = "Animal")
 	TObjectPtr<USceneComponent> VisualRoot;
@@ -71,6 +81,8 @@ private:
 	float ModeUntil = 0.f;
 	float AnimationTime = 0.f;
 	float ThinkTimer = 0.f;
+	float DormantCheck = 0.f;
+	bool bDormant = false;
 	float NextHowlTime = 0.f;
 	float StepDistance = 0.f;
 };

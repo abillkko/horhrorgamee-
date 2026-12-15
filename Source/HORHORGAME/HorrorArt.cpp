@@ -653,6 +653,61 @@ namespace
 			break;
 		}
 
+		case ESfx::Gunshot:
+		{
+			// Хлёсткий щелчок, глухой удар и долгое эхо по ущелью
+			Alloc(3.2f);
+			for (int32 i = 0; i < 2400; ++i)
+			{
+				Out[i] += Noise(R) * FMath::Exp(-i / 260.f) * 1.4f;
+			}
+			AddThud(Out, 0, 70.f, 0.18f, 1.2f, R);
+			AddThud(Out, 0, 140.f, 0.06f, 0.6f, R);
+			FilterAll(Out, 1, 5200.f, 0.7f);
+			const int32 Body = FMath::RoundToInt(0.4f * SfxRate);
+			const float Echo[3][2] = { {0.42f, 0.32f}, {0.95f, 0.18f}, {1.6f, 0.09f} };
+			for (const auto& E : Echo)
+			{
+				const int32 At = FMath::RoundToInt(E[0] * SfxRate);
+				for (int32 i = 0; i < Body && At + i < Out.Num(); ++i)
+				{
+					Out[At + i] += Out[i] * E[1];
+				}
+			}
+			AddReverb(Out, 0.35f, 0.9f);
+			break;
+		}
+
+		case ESfx::Bolt:
+			Alloc(0.6f);
+			AddThud(Out, 0, 900.f, 0.01f, 0.5f, R);
+			AddThud(Out, FMath::RoundToInt(0.16f * SfxRate), 600.f, 0.015f, 0.6f, R);
+			AddThud(Out, FMath::RoundToInt(0.34f * SfxRate), 1100.f, 0.01f, 0.45f, R);
+			for (int32 i = 0; i < Out.Num(); ++i)
+			{
+				const float T = i / static_cast<float>(SfxRate);
+				Out[i] += Noise(R) * 0.25f * (FMath::Exp(-FMath::Abs(T - 0.17f) * 60.f) + FMath::Exp(-FMath::Abs(T - 0.35f) * 60.f));
+			}
+			break;
+
+		case ESfx::Hurt:
+		{
+			// Визг с надломом: высокий тон, срывающийся вниз, с хрипом
+			Alloc(1.4f);
+			double Phase = 0.0;
+			for (int32 i = 0; i < Out.Num(); ++i)
+			{
+				const float T = i / static_cast<float>(SfxRate);
+				const float Hz = 900.f - 520.f * T + 60.f * FMath::Sin(2.f * PI * 11.f * T) + 40.f * Noise(R);
+				Phase += 2.0 * PI * Hz / SfxRate;
+				const float Tone = FMath::Sin(static_cast<float>(Phase)) + 0.5f * FMath::Sin(static_cast<float>(2.31 * Phase));
+				const float Env = FMath::Min(1.f, T / 0.03f) * FMath::Exp(-T / 0.5f);
+				Out[i] = (Tone * 0.6f + Noise(R) * 0.35f) * Env;
+			}
+			AddReverb(Out, 0.3f, 0.6f);
+			break;
+		}
+
 		case ESfx::Crack:
 			Alloc(0.25f);
 			AddThud(Out, 0, 400.f, 0.012f, 0.4f, R);
@@ -997,12 +1052,21 @@ void HorrorArt::BuildAnimal(AActor* Owner, USceneComponent* Parent, EAnimalKind 
 		FPartRig Parts;
 		if (Layout.Num() > 0 && HorrorRig::Build(Owner, Root, Layout, Parts, OutParts, Kind != EAnimalKind::Rabbit))
 		{
+			// Оптимизация: дальше тумана зверя не рисуем, мелких — ещё ближе; тень только у крупных и вблизи
+			const bool bSmall = Kind == EAnimalKind::Rabbit || Kind == EAnimalKind::Fox;
+			for (UStaticMeshComponent* PartMesh : Parts.Meshes)
+			{
+				PartMesh->SetCullDistance(bSmall ? 7000.f : 16000.f);
+				PartMesh->bCastDynamicShadow = !bSmall;
+				PartMesh->SetCanEverAffectNavigation(false);
+			}
 			OutRig.Neck = Parts.Get(Parts.Find(TEXT("Neck")));
 			for (const TCHAR* Leg : { TEXT("LegFL"), TEXT("LegFR"), TEXT("LegBL"), TEXT("LegBR") })
 			{
 				if (USceneComponent* LegJoint = Parts.Get(Parts.Find(Leg)))
 				{
 					OutRig.Legs.Add(LegJoint);
+					OutRig.LowLegs.Add(Parts.Get(Parts.Find(*(FString(Leg) + TEXT("_Low")))));
 					OutRig.StrideLength = FMath::Max(LegJoint->GetRelativeLocation().Z * 1.6f, 30.f);
 				}
 			}
@@ -1143,15 +1207,33 @@ void HorrorArt::AnimateAnimal(FAnimalRig& Rig, float Speed, float DeltaSeconds, 
 	{
 		Rig.Phase = FMath::FInterpTo(Rig.Phase, FMath::RoundToFloat(Rig.Phase / PI) * PI, DeltaSeconds, 6.f);
 	}
-	const float Swing = FMath::Clamp(Speed / 160.f, 0.f, 1.f) * (Speed > 400.f ? 38.f : 26.f);
+	// Шаг — диагональные пары; галоп — передние вместе, задние вместе (прыжками)
+	Rig.Gallop = FMath::FInterpTo(Rig.Gallop, Speed > 420.f ? 1.f : 0.f, DeltaSeconds, 4.f);
+	const float Move = FMath::Clamp(Speed / 160.f, 0.f, 1.f);
+	const float Swing = Move * FMath::Lerp(26.f, 42.f, Rig.Gallop);
+	const bool bKnees = Rig.LowLegs.Num() == Rig.Legs.Num();
 	for (int32 i = 0; i < Rig.Legs.Num(); ++i)
 	{
-		if (Rig.Legs[i])
+		if (!Rig.Legs[i])
 		{
-			// диагональные пары ног шагают вместе
-			const float Offset = (i == 0 || i == 3) ? 0.f : PI;
-			Rig.Legs[i]->SetRelativeRotation(FRotator(FMath::Sin(Rig.Phase + Offset) * Swing, 0.f, 0.f));
+			continue;
 		}
+		const bool bFront = i < 2;
+		const float Trot = (i == 0 || i == 3) ? 0.f : PI;
+		const float Bound = (bFront ? 0.f : PI) + (i % 2) * 0.35f;
+		const float Ph = Rig.Phase + FMath::Lerp(Trot, Bound, Rig.Gallop);
+		Rig.Legs[i]->SetRelativeRotation(FRotator(FMath::Sin(Ph) * Swing, 0.f, 0.f));
+		if (bKnees && Rig.LowLegs[i])
+		{
+			// Нога поднимается, пока идёт вперёд: колено передней сгибается назад, скакательный задней — вперёд
+			const float Lift = FMath::Max(0.f, FMath::Cos(Ph)) * Move * FMath::Lerp(48.f, 80.f, Rig.Gallop);
+			Rig.LowLegs[i]->SetRelativeRotation(FRotator(bFront ? -Lift : Lift * 0.75f, 0.f, 0.f));
+		}
+	}
+	if (bKnees)
+	{
+		// На галопе корпус раскачивается вперёд-назад
+		Rig.Root->SetRelativeRotation(FRotator(FMath::Sin(Rig.Phase + 0.5f * PI) * 7.f * Rig.Gallop * Move, 0.f, 0.f));
 	}
 	float Z = 0.f;
 	if (Rig.HopHeight > 0.f && bMoving)
@@ -1165,7 +1247,11 @@ void HorrorArt::AnimateAnimal(FAnimalRig& Rig, float Speed, float DeltaSeconds, 
 	Rig.Root->SetRelativeLocation(FVector(0.f, 0.f, Z));
 	if (Rig.Neck)
 	{
-		const float Want = Rig.BaseNeckPitch + (bGrazing && !bMoving ? -62.f : 0.f);
+		float Want = Rig.BaseNeckPitch + (bGrazing && !bMoving ? -62.f : 0.f);
+		if (bKnees && bMoving)
+		{
+			Want += FMath::Sin(Rig.Phase * 2.f) * 3.f * Move * (1.f - Rig.Gallop) - 14.f * Rig.Gallop; // кивает в такт шагу
+		}
 		Rig.NeckPitch = FMath::FInterpTo(Rig.NeckPitch, Want, DeltaSeconds, 3.f);
 		const FRotator Current = Rig.Neck->GetRelativeRotation();
 		Rig.Neck->SetRelativeRotation(FRotator(Rig.NeckPitch, Current.Yaw, Current.Roll));

@@ -44,20 +44,21 @@ void AHorrorPlayerController::BeginPlay()
 		const TCHAR* Cmd = FCommandLine::Get();
 		FString JoinIp;
 		const bool bAutoHost = FParse::Param(Cmd, TEXT("AutoHost"));
+		const bool bAutoMonster = FParse::Param(Cmd, TEXT("AutoMonster"));
 		const bool bAutoJoin = FParse::Value(Cmd, TEXT("AutoJoin="), JoinIp);
 		if (!bAutoMenuDone && (bAutoHost || bAutoJoin))
 		{
 			bAutoMenuDone = true;
 			FTimerHandle Handle;
-			GetWorldTimerManager().SetTimer(Handle, [this, bAutoHost, JoinIp]()
+			GetWorldTimerManager().SetTimer(Handle, [this, bAutoHost, bAutoMonster, JoinIp]()
 			{
 				if (bAutoHost)
 				{
-					HostGame();
+					HostGame(bAutoMonster);
 				}
 				else
 				{
-					JoinGame(JoinIp);
+					JoinGame(JoinIp, bAutoMonster);
 				}
 			}, 1.f, false);
 		}
@@ -207,14 +208,14 @@ FString AHorrorPlayerController::LoadLastIp()
 	return Ip;
 }
 
-void AHorrorPlayerController::HostGame()
+void AHorrorPlayerController::HostGame(bool bAsMonster)
 {
-	UE_LOG(LogHorrorMenu, Display, TEXT("Hosting a game"));
+	UE_LOG(LogHorrorMenu, Display, TEXT("Hosting a game%s"), bAsMonster ? TEXT(" as the skinwalker") : TEXT(""));
 	HideMenu();
-	UGameplayStatics::OpenLevel(this, FName(UHorrorGameInstance::MapPath()), true, TEXT("listen"));
+	UGameplayStatics::OpenLevel(this, FName(UHorrorGameInstance::MapPath()), true, bAsMonster ? TEXT("listen?Monster=1") : TEXT("listen"));
 }
 
-void AHorrorPlayerController::JoinGame(const FString& Address)
+void AHorrorPlayerController::JoinGame(const FString& Address, bool bAsMonster)
 {
 	const FString Ip = Address.TrimStartAndEnd();
 	if (Ip.IsEmpty())
@@ -225,7 +226,7 @@ void AHorrorPlayerController::JoinGame(const FString& Address)
 	GConfig->Flush(false, GGameUserSettingsIni);
 	UE_LOG(LogHorrorMenu, Display, TEXT("Joining %s"), *Ip);
 	HideMenu();
-	ClientTravel(Ip, TRAVEL_Absolute);
+	ClientTravel(bAsMonster ? Ip + TEXT("?Monster=1") : Ip, TRAVEL_Absolute);
 }
 
 void AHorrorPlayerController::LeaveToMenu()

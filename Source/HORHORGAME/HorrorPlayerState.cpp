@@ -75,6 +75,7 @@ void AHorrorPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& O
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AHorrorPlayerState, ColorIndex);
 	DOREPLIFETIME(AHorrorPlayerState, bTaken);
+	DOREPLIFETIME(AHorrorPlayerState, bMonster);
 }
 
 void AHorrorPlayerState::BeginPlay()
@@ -127,11 +128,11 @@ bool AHorrorPlayerState::IsLocalPlayerState() const
 void AHorrorPlayerState::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (Speaker && (bTaken || !GetPawn() || GetWorld()->GetTimeSeconds() - LastPacket > .45f))
+	if (Speaker && (bTaken || bMonster || !GetPawn() || GetWorld()->GetTimeSeconds() - LastPacket > .45f))
 	{
 		StopPlayback();
 	}
-	if (!IsLocalPlayerState() || UHorrorGameInstance::IsMenuWorld(GetWorld()) || bTaken)
+	if (!IsLocalPlayerState() || UHorrorGameInstance::IsMenuWorld(GetWorld()) || bTaken || bMonster)
 	{
 		if (Capture.IsValid()) StopCapture();
 		return;

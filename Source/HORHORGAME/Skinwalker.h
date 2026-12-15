@@ -4,6 +4,7 @@
 #include "GameFramework/Character.h"
 #include "HorrorArt.h"
 #include "HumanRig.h"
+#include "InputActionValue.h"
 #include "Skinwalker.generated.h"
 
 class ACabin;
@@ -16,6 +17,10 @@ class UMaterialInstanceDynamic;
 class USpotLightComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
+class UCameraComponent;
+class USpringArmComponent;
+class UInputAction;
+class UInputMappingContext;
 
 UENUM(BlueprintType)
 enum class ESkinwalkerState : uint8
@@ -51,6 +56,26 @@ public:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+	virtual void PawnClientRestart() override;
+	virtual void PossessedBy(AController* NewController) override;
+
+	/** Сервер: попали из карабина. Пулей его не убить — только ранить и прогнать. */
+	void TakeShot(AHorrorCharacter* Shooter, const FVector& Where, bool bHead);
+
+	/** Сервер: где-то рядом выстрелили — запоминает, откуда. */
+	void HeardShot(AHorrorCharacter* Shooter);
+
+	float GetHealthAlpha() const { return Health / MaxHealth; }
+
+	/** Им управляет игрок. */
+	bool IsPlayerMonster() const { return IsPlayerControlled(); }
+
+	/** Для подсказок игроку-чудовищу. */
+	bool HasStolenSkin() const { return StolenColor != INDEX_NONE; }
+	float GetHuntCountdown() const;
+	float GetAttackCooldown() const;
+	float GetPounceCooldown() const;
 
 	UFUNCTION(BlueprintPure, Category = "Skinwalker")
 	ESkinwalkerState GetState() const { return State; }
@@ -85,6 +110,9 @@ public:
 
 	/** Сервер: убежать в лес (рассвет). */
 	void FleeToWoods(float HuntDelay);
+
+	UPROPERTY(EditAnywhere, Category = "Skinwalker")
+	float MaxHealth = 100.f;
 
 	UPROPERTY(EditAnywhere, Category = "Skinwalker")
 	float HuntStartDelay = 90.f;
@@ -165,6 +193,13 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "Skinwalker")
 	TObjectPtr<USpotLightComponent> Flashlight;
 
+	/** Камера игрока-чудовища (за спиной). */
+	UPROPERTY(VisibleAnywhere, Category = "Skinwalker")
+	TObjectPtr<USpringArmComponent> CameraBoom;
+
+	UPROPERTY(VisibleAnywhere, Category = "Skinwalker")
+	TObjectPtr<UCameraComponent> MonsterCamera;
+
 	/** Горит, когда сгорает шкура. */
 	UPROPERTY(VisibleAnywhere, Category = "Skinwalker")
 	TObjectPtr<UPointLightComponent> BurnLight;
@@ -181,6 +216,28 @@ private:
 
 	UPROPERTY(Replicated)
 	TObjectPtr<AHorrorCharacter> Victim;
+
+	UPROPERTY(Replicated)
+	float Health = 100.f;
+
+	UPROPERTY(Replicated)
+	int32 StolenColor = INDEX_NONE;
+
+	UPROPERTY(Replicated)
+	bool bPlayerSprint = false;
+
+	/** Сервер → владельцу: таймеры для подсказок. */
+	UPROPERTY(Replicated)
+	float ReplicatedHuntTime = 0.f;
+
+	UPROPERTY(Replicated)
+	float ReplicatedAttackTime = 0.f;
+
+	UPROPERTY(Replicated)
+	float ReplicatedPounceTime = 0.f;
+
+	UPROPERTY(Replicated)
+	float StaggerUntil = 0.f;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> DisguiseMaterial;
@@ -212,6 +269,65 @@ private:
 	void ApplyAppearance();
 	void RebuildAnimal();
 	void UpdateVisuals(float DeltaSeconds);
+
+	// --- умный ИИ
+	/** Точка для слежки: за спиной жертвы, скрытая от глаз всех игроков деревьями. */
+	FVector FindStalkPoint(const AHorrorCharacter* T, const TArray<AHorrorCharacter*>& Prey);
+	bool IsHiddenFrom(const FVector& Point, const TArray<AHorrorCharacter*>& Prey) const;
+	/** Как подойти к жертве, которая целится: зигзагом и сбоку. */
+	FVector ChargePoint(const AHorrorCharacter* T, float Now);
+	bool TryPounce(AHorrorCharacter* T, float Now);
+	void Swipe(AHorrorCharacter* T);
+	float Aggression() const;
+	float SpawnTime = 0.f;
+	float LastHurtTime = -100.f;
+	float LastShotTime = -100.f;
+	FVector LastShotFrom = FVector::ZeroVector;
+	int32 Wounds = 0;
+	FVector StalkPoint = FVector::ZeroVector;
+	float NextStalkPointTime = 0.f;
+	float NextPounceTime = 0.f;
+	float NextSwipeTime = 0.f;
+	float NextZigTime = 0.f;
+	float ZigSide = 1.f;
+
+	// --- игрок-чудовище
+	void PlayerServerTick(float DeltaSeconds);
+	void UpdatePlayerSpeed();
+	void BuildInput();
+	void PlayerMove(const FInputActionValue& Value);
+	void PlayerLook(const FInputActionValue& Value);
+	void PlayerSprintOn();
+	void PlayerSprintOff();
+	void PlayerAttack() { ServerAttack(); }
+	void PlayerPounce() { ServerPounce(); }
+	void PlayerAnimal() { ServerToggleAnimal(); }
+	void PlayerDisguise() { ServerToggleDisguise(); }
+	void PlayerMimic() { ServerMimic(); }
+	void PlayerHowl() { ServerHowl(); }
+
+	UFUNCTION(Server, Reliable) void ServerSetSprint(bool bOn);
+	UFUNCTION(Server, Reliable) void ServerAttack();
+	UFUNCTION(Server, Reliable) void ServerPounce();
+	UFUNCTION(Server, Reliable) void ServerToggleAnimal();
+	UFUNCTION(Server, Reliable) void ServerToggleDisguise();
+	UFUNCTION(Server, Reliable) void ServerMimic();
+	UFUNCTION(Server, Reliable) void ServerHowl();
+
+	float NextPlayerFormTime = 0.f;
+	float NextPlayerMimicTime = 0.f;
+	float NextPlayerHowlTime = 0.f;
+
+	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> MappingContext;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> MoveAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> LookAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> SprintAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> AttackAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> PounceAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> AnimalAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> DisguiseAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> MimicAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> HowlAction;
 
 	// --- сервер
 	void Think();

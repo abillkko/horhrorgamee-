@@ -32,6 +32,11 @@ void AInstancedProps::Rebuild()
 		? FWalkableSlopeOverride(EWalkableSlopeBehavior::WalkableSlope_Unwalkable, 0.f)
 		: FWalkableSlopeOverride());
 	Instances->CanCharacterStepUpOn = bTree ? ECB_No : ECB_Yes;
+	// Огромный лес: дальние ели и камни растворяются в метели и не рисуются
+	Instances->InstanceStartCullDistance = bTree ? 26000 : 9000;
+	Instances->InstanceEndCullDistance = bTree ? 30000 : 11000;
+	Instances->bCastShadowAsTwoSided = false;
+	Instances->SetCanEverAffectNavigation(true);
 	Instances->ClearInstances();
 	if (Mesh && InstanceTransforms.Num() > 0)
 	{

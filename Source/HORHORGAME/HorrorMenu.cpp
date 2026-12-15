@@ -127,6 +127,7 @@ void SHorrorMenu::Construct(const FArguments& InArgs)
 	if (bMainMenu)
 	{
 		AddButton(LOCTEXT("Host", "Создать игру"), [PC]() { if (PC.IsValid()) PC->HostGame(); }, true);
+		AddButton(LOCTEXT("HostMonster", "Создать игру за скинволкера"), [PC]() { if (PC.IsValid()) PC->HostGame(true); });
 		AddButton(LOCTEXT("JoinBtn", "Подключиться"), [this]() { ShowPage(Join); });
 		AddButton(LOCTEXT("HowToBtn", "Как играть"), [this]() { ShowPage(HowTo); });
 		AddButton(LOCTEXT("SettingsBtn", "Настройки"), [this]() { ShowPage(Settings); });
@@ -290,6 +291,16 @@ TSharedRef<SWidget> SHorrorMenu::MakeJoinPage()
 			}
 		}, true)
 	];
+	Box->AddSlot().AutoHeight().Padding(0.f, 8.f, 0.f, 0.f).HAlign(HAlign_Left)
+	[
+		MakeButton(LOCTEXT("JoinMonster", "Подключиться за скинволкера"), [PC, Ip]()
+		{
+			if (PC.IsValid() && Ip.IsValid())
+			{
+				PC->JoinGame(Ip->GetText().ToString(), true);
+			}
+		})
+	];
 	Box->AddSlot().AutoHeight().Padding(0.f, 18.f, 0.f, 0.f)
 	[
 		MakeText(LOCTEXT("JoinHelp",
@@ -316,7 +327,10 @@ TSharedRef<SWidget> SHorrorMenu::MakeHowToPage()
 				"• Голоса из леса — это не ваши друзья. И не дед.\n"
 				"• Холод: грейтесь у бочек с огнём в посёлке и у печи в хижине. Одиночество и мороз сводят с ума.\n"
 				"• Огонь — единственное, чего оно боится. Пока горит печь, в хижине безопасно. Носите дрова из поленницы.\n"
-				"• Факел из печи защищает того, кто его несёт."), 15, DimColor)
+				"• Факел из печи защищает того, кто его несёт.\n"
+				"• У каждого охотничий карабин: 5 патронов в магазине. Пуля ранит и прогоняет чудовище, срывает с него чужую шкуру "
+				"и заставляет бросить добычу — но убить его можно только огнём. Патроны — в ящиках охотников с зелёным огоньком.\n"
+				"• Осторожно: выстрел по товарищу сбивает его с ног. А выстрел по «товарищу», который не упал…"), 15, DimColor)
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 22.f, 0.f, 0.f)[MakeText(LOCTEXT("KeysHead", "Управление"), 20, TextColor, true)]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f, 0.f, 0.f)
@@ -325,7 +339,18 @@ TSharedRef<SWidget> SHorrorMenu::MakeHowToPage()
 				"WASD — идти     Shift — бег     Пробел — прыжок\n"
 				"F — фонарик     E — действие (держать — для долгих действий)\n"
 				"Esc — пауза     Голос включён всегда: тебя слышат те, кто рядом.\n"
+				"ЛКМ — выстрел     ПКМ — оптика     R — перезарядка\n"
 				"В машине: W/S — газ и тормоз, A/D — руль, E — выйти."), 15, DimColor)
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 22.f, 0.f, 0.f)[MakeText(LOCTEXT("MonsterHead", "Игра за скинволкера"), 20, TextColor, true)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f, 0.f, 0.f)
+		[
+			MakeText(LOCTEXT("MonsterBody",
+				"Один игрок может стать чудовищем: «Создать игру за скинволкера» или «Подключиться за скинволкера».\n"
+				"Цель — забрать всех. Ты чуешь людей сквозь лес: отбившиеся от группы отмечены красным.\n"
+				"ЛКМ — удар лапой (сбивает с ног) или схватить отбившегося     Пробел — прыжок\n"
+				"F — обернуться зверем     G — надеть облик забранного     Q — заговорить чужим голосом     R — вой\n"
+				"Утащи жертву подальше от остальных — и она твоя. Огня боишься, пули ранят и сбивают с ног."), 15, DimColor)
 		]
 	];
 }

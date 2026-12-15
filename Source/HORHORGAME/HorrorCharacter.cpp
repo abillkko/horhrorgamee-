@@ -7,6 +7,7 @@
 #include "HorrorPlayerState.h"
 #include "HorrorSettings.h"
 #include "Skinwalker.h"
+#include "WildAnimal.h"
 #include "StoryActors.h"
 #include "SurvivalComponent.h"
 #include "HorrorGameState.h"
@@ -29,6 +30,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Net/UnrealNetwork.h"
+#include "NavigationInvokerComponent.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -37,6 +39,10 @@ AHorrorCharacter::AHorrorCharacter()
 	PrimaryActorTick.bCanEverTick = true;
 
 	GetCapsuleComponent()->InitCapsuleSize(40.f, 90.f);
+
+	// Навигация строится только вокруг игроков и чудовища — на огромной карте так быстрее
+	UNavigationInvokerComponent* NavInvoker = CreateDefaultSubobject<UNavigationInvokerComponent>(TEXT("NavInvoker"));
+	NavInvoker->SetGenerationRadii(7000.f, 9000.f);
 
 	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
 	Camera->SetupAttachment(GetCapsuleComponent());
@@ -79,6 +85,11 @@ void AHorrorCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	DOREPLIFETIME(AHorrorCharacter, CarSeat);
 	DOREPLIFETIME(AHorrorCharacter, bCarryingLog);
 	DOREPLIFETIME(AHorrorCharacter, bHasTorch);
+	DOREPLIFETIME(AHorrorCharacter, bHasRifle);
+	DOREPLIFETIME_CONDITION(AHorrorCharacter, Ammo, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(AHorrorCharacter, ReserveAmmo, COND_OwnerOnly);
+	DOREPLIFETIME(AHorrorCharacter, bReloading);
+	DOREPLIFETIME(AHorrorCharacter, bAiming);
 }
 
 void AHorrorCharacter::BeginPlay()
@@ -130,6 +141,40 @@ void AHorrorCharacter::BeginPlay()
 			HeldLogTP->SetRelativeLocation(FVector(45.f, 0.f, 25.f));
 		}
 
+		// Карабин: у себя — у плеча перед камерой, у других — в руках тела
+		if (UStaticMesh* RifleMesh = FindUserMesh(TEXT("SM_Rifle")))
+		{
+			HeldRifleFP = Pivot(Camera, FVector(34.f, 19.f, -25.f), true);
+			UStaticMeshComponent* FP = AddMesh(this, HeldRifleFP, RifleMesh, FVector::ZeroVector, FRotator(1.5f, -2.f, 0.f), false, &HeldParts);
+			FP->SetOnlyOwnerSee(true);
+			FP->SetCastShadow(false);
+			// Фонарик светит в упор и пересвечивает оружие — у него свой канал и мягкая подсветка
+			FP->SetLightingChannels(false, true, false);
+			UPointLightComponent* RifleFill = NewObject<UPointLightComponent>(this, TEXT("RifleFill"));
+			RifleFill->SetupAttachment(Camera);
+			RifleFill->SetRelativeLocation(FVector(-10.f, -25.f, 25.f));
+			RifleFill->IntensityUnits = ELightUnits::Candelas;
+			RifleFill->SetIntensity(1.2f);
+			RifleFill->SetAttenuationRadius(250.f);
+			RifleFill->SetLightColor(FLinearColor(0.7f, 0.78f, 1.f));
+			RifleFill->SetCastShadows(false);
+			RifleFill->SetLightingChannels(false, true, false);
+			RifleFill->RegisterComponent();
+			HeldRifleTP = Pivot(GetCapsuleComponent(), FVector(26.f, 14.f, 38.f), false);
+			UStaticMeshComponent* TP = AddMesh(this, HeldRifleTP, RifleMesh, FVector::ZeroVector, FRotator::ZeroRotator, false, &HeldParts);
+			TP->SetOwnerNoSee(true);
+		}
+		MuzzleLight = NewObject<UPointLightComponent>(this, TEXT("MuzzleLight"));
+		MuzzleLight->SetupAttachment(Camera);
+		MuzzleLight->SetRelativeLocation(FVector(120.f, 10.f, -10.f));
+		MuzzleLight->IntensityUnits = ELightUnits::Candelas;
+		MuzzleLight->SetIntensity(0.f);
+		MuzzleLight->SetAttenuationRadius(2500.f);
+		MuzzleLight->SetLightColor(FLinearColor(1.f, 0.7f, 0.35f));
+		MuzzleLight->SetCastShadows(false);
+		MuzzleLight->SetLightingChannels(true, true, false);
+		MuzzleLight->RegisterComponent();
+
 		TorchLight = NewObject<UPointLightComponent>(this, TEXT("TorchLight"));
 		TorchLight->SetupAttachment(GetCapsuleComponent());
 		TorchLight->SetRelativeLocation(FVector(60.f, 40.f, 80.f)); // чуть впереди — не слепит само себя
@@ -146,6 +191,28 @@ void AHorrorCharacter::BeginPlay()
 	if (IsLocallyControlled())
 	{
 		ApplySettings();
+		// Автотесты: -AutoShotAim — смотреть в оптику, -AutoShotFire=N — выстрелить через N секунд
+		const TCHAR* Cmd = FCommandLine::Get();
+		float FireAt = 0.f;
+		if (FParse::Param(Cmd, TEXT("AutoShotAim")))
+		{
+			FTimerHandle AimHandle;
+			GetWorldTimerManager().SetTimer(AimHandle, this, &AHorrorCharacter::AimPressed, 2.f, false);
+		}
+		if (FParse::Value(Cmd, TEXT("AutoShotFire="), FireAt) && FireAt > 0.f)
+		{
+			FTimerHandle FireHandle;
+			GetWorldTimerManager().SetTimer(FireHandle, [this]()
+			{
+				// В тесте со скинволкером — сначала навестись на него
+				TActorIterator<ASkinwalker> It(GetWorld());
+				if (It && Controller && FParse::Param(FCommandLine::Get(), TEXT("AutoShotFaceSkinwalker")))
+				{
+					Controller->SetControlRotation((It->GetActorLocation() + FVector(0.f, 0.f, 40.f) - Camera->GetComponentLocation()).Rotation());
+				}
+				FirePressed();
+			}, FireAt, false);
+		}
 	}
 }
 
@@ -185,6 +252,9 @@ void AHorrorCharacter::UpdateCarried()
 	Show(HeldTorchFP, bShow && bHasTorch);
 	Show(HeldTorchTP, bShow && bHasTorch);
 	Show(TorchLight, bShow && bHasTorch);
+	const bool bRifle = bShow && bHasRifle && !bCarryingLog && !bHasTorch && SurvivorState == ESurvivorState::Alive;
+	Show(HeldRifleFP, bRifle);
+	Show(HeldRifleTP, bRifle);
 }
 
 void AHorrorCharacter::ApplySettings()
@@ -226,6 +296,9 @@ void AHorrorCharacter::BuildInput()
 	SprintAction = MakeAction(TEXT("IA_Sprint"), EInputActionValueType::Boolean);
 	InteractAction = MakeAction(TEXT("IA_Interact"), EInputActionValueType::Boolean);
 	FlashlightAction = MakeAction(TEXT("IA_Flashlight"), EInputActionValueType::Boolean);
+	FireAction = MakeAction(TEXT("IA_Fire"), EInputActionValueType::Boolean);
+	AimAction = MakeAction(TEXT("IA_Aim"), EInputActionValueType::Boolean);
+	ReloadAction = MakeAction(TEXT("IA_Reload"), EInputActionValueType::Boolean);
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Horror"));
 
@@ -255,6 +328,9 @@ void AHorrorCharacter::BuildInput()
 	MappingContext->MapKey(SprintAction, EKeys::LeftShift);
 	MappingContext->MapKey(InteractAction, EKeys::E);
 	MappingContext->MapKey(FlashlightAction, EKeys::F);
+	MappingContext->MapKey(FireAction, EKeys::LeftMouseButton);
+	MappingContext->MapKey(AimAction, EKeys::RightMouseButton);
+	MappingContext->MapKey(ReloadAction, EKeys::R);
 }
 
 void AHorrorCharacter::PawnClientRestart()
@@ -289,6 +365,10 @@ void AHorrorCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 	Input->BindAction(InteractAction, ETriggerEvent::Started, this, &AHorrorCharacter::Interact);
 	Input->BindAction(InteractAction, ETriggerEvent::Completed, this, &AHorrorCharacter::InteractReleased);
 	Input->BindAction(FlashlightAction, ETriggerEvent::Started, this, &AHorrorCharacter::ToggleFlashlight);
+	Input->BindAction(FireAction, ETriggerEvent::Started, this, &AHorrorCharacter::FirePressed);
+	Input->BindAction(AimAction, ETriggerEvent::Started, this, &AHorrorCharacter::AimPressed);
+	Input->BindAction(AimAction, ETriggerEvent::Completed, this, &AHorrorCharacter::AimReleased);
+	Input->BindAction(ReloadAction, ETriggerEvent::Started, this, &AHorrorCharacter::ReloadPressed);
 }
 
 void AHorrorCharacter::Move(const FInputActionValue& Value)
@@ -323,8 +403,9 @@ void AHorrorCharacter::Look(const FInputActionValue& Value)
 {
 	const FVector2D Axis = Value.Get<FVector2D>();
 	const FHorrorSettings& S = FHorrorSettings::Get();
-	AddControllerYawInput(Axis.X * S.Sensitivity);
-	AddControllerPitchInput((S.bInvertY ? Axis.Y : -Axis.Y) * S.Sensitivity);
+	const float Zoom = FMath::Lerp(1.f, 0.3f, AimAlpha); // в оптике мышь медленнее
+	AddControllerYawInput(Axis.X * S.Sensitivity * Zoom);
+	AddControllerPitchInput((S.bInvertY ? Axis.Y : -Axis.Y) * S.Sensitivity * Zoom);
 }
 
 void AHorrorCharacter::DoJump()
@@ -563,6 +644,304 @@ AHorrorCharacter::FInteractPrompt AHorrorCharacter::GetInteractPrompt() const
 	return Prompt;
 }
 
+// ---------------------------------------------------------------- Карабин
+
+void AHorrorCharacter::GiveAmmo(int32 Rounds)
+{
+	if (HasAuthority())
+	{
+		ReserveAmmo = static_cast<uint8>(FMath::Clamp<int32>(ReserveAmmo + Rounds, 0, 40));
+	}
+}
+
+void AHorrorCharacter::Knockdown(float Seconds)
+{
+	if (!HasAuthority() || SurvivorState != ESurvivorState::Alive || Car)
+	{
+		return;
+	}
+	SurvivorState = ESurvivorState::Stunned;
+	ApplySurvivorState();
+	GetWorldTimerManager().SetTimer(RecoverHandle, this, &AHorrorCharacter::Recover, FMath::Max(Seconds, 0.1f));
+}
+
+void AHorrorCharacter::FirePressed()
+{
+	if (!IsRifleReady() || bReloading)
+	{
+		return;
+	}
+	const float Now = GetWorld()->GetTimeSeconds();
+	if (Now < NextShotTime)
+	{
+		return;
+	}
+	if (Ammo == 0)
+	{
+		ReloadPressed();
+		return;
+	}
+	NextShotTime = Now + 1.15f; // передёрнуть затвор
+	Recoil = 1.f;
+	MuzzleFlash = 1.f;
+	const FVector Start = Camera->GetComponentLocation();
+	// От бедра и на бегу — разброс, в оптике — точно
+	const float Moving = FMath::Clamp(GetVelocity().Size2D() / SprintSpeed, 0.f, 1.f);
+	const float Spread = FMath::Lerp(2.2f + 2.5f * Moving, 0.12f + 0.8f * Moving, AimAlpha);
+	const FVector Forward = Controller ? Controller->GetControlRotation().Vector() : Camera->GetForwardVector();
+	const FVector Dir = FMath::VRandCone(Forward, FMath::DegreesToRadians(Spread));
+	ServerFire(Start, Dir);
+	if (Controller)
+	{
+		// Отдача подбрасывает ствол
+		FRotator Rot = Controller->GetControlRotation();
+		Rot.Pitch += FMath::Lerp(3.2f, 1.6f, AimAlpha);
+		Rot.Yaw += FMath::FRandRange(-0.6f, 0.6f);
+		Controller->SetControlRotation(Rot);
+	}
+}
+
+void AHorrorCharacter::AimPressed()
+{
+	if (IsRifleReady())
+	{
+		bAiming = true;
+		ServerSetAiming(true);
+	}
+}
+
+void AHorrorCharacter::AimReleased()
+{
+	bAiming = false;
+	ServerSetAiming(false);
+}
+
+void AHorrorCharacter::ServerSetAiming_Implementation(bool bNewAiming)
+{
+	bAiming = bNewAiming;
+}
+
+void AHorrorCharacter::ReloadPressed()
+{
+	if (IsRifleReady() && !bReloading && Ammo < MagazineSize && ReserveAmmo > 0)
+	{
+		ServerReload();
+	}
+}
+
+void AHorrorCharacter::ServerReload_Implementation()
+{
+	if (!IsRifleReady() || bReloading || Ammo >= MagazineSize || ReserveAmmo == 0)
+	{
+		return;
+	}
+	bReloading = true;
+	if (AHorrorGameState* Story = GetWorld()->GetGameState<AHorrorGameState>())
+	{
+		Story->MulticastSfx(ESfx::Bolt, GetActorLocation(), false, 0.7f, 1500.f);
+	}
+	GetWorldTimerManager().SetTimer(ReloadHandle, this, &AHorrorCharacter::FinishReload, 2.3f);
+}
+
+void AHorrorCharacter::FinishReload()
+{
+	const int32 Take = FMath::Min<int32>(MagazineSize - Ammo, ReserveAmmo);
+	Ammo += Take;
+	ReserveAmmo -= Take;
+	bReloading = false;
+	if (AHorrorGameState* Story = GetWorld()->GetGameState<AHorrorGameState>())
+	{
+		Story->MulticastSfx(ESfx::Bolt, GetActorLocation(), false, 0.7f, 1500.f);
+	}
+}
+
+bool AHorrorCharacter::TraceShot(const FVector& Start, const FVector& Dir, FVector& OutHit, AActor*& OutActor, bool& bOutHead) const
+{
+	const float Range = 25000.f;
+	FVector End = Start + Dir * Range;
+	FHitResult World;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(RifleShot), true, this);
+	float Best = Range;
+	OutActor = nullptr;
+	bOutHead = false;
+	OutHit = End;
+	if (GetWorld()->LineTraceSingleByChannel(World, Start, End, ECC_Visibility, Params))
+	{
+		Best = World.Distance;
+		OutHit = World.ImpactPoint;
+		End = OutHit;
+	}
+	// Капсулы существ проверяем сами: каналы видимости их пропускают
+	auto Check = [&](ACharacter* Who, float Leeway)
+	{
+		if (!Who || Who == this)
+		{
+			return;
+		}
+		const UCapsuleComponent* Capsule = Who->GetCapsuleComponent();
+		const float R = Capsule->GetScaledCapsuleRadius() * Leeway;
+		const float H = Capsule->GetScaledCapsuleHalfHeight();
+		const FVector C = Who->GetActorLocation();
+		const FVector A = C - FVector(0.f, 0.f, FMath::Max(H - R, 0.f));
+		const FVector B = C + FVector(0.f, 0.f, FMath::Max(H - R, 0.f));
+		FVector OnRay, OnBody;
+		FMath::SegmentDistToSegmentSafe(Start, End, A, B, OnRay, OnBody);
+		if (FVector::Dist(OnRay, OnBody) > R)
+		{
+			return;
+		}
+		const float Along = FVector::DotProduct(OnRay - Start, Dir);
+		if (Along < Best)
+		{
+			Best = Along;
+			OutActor = Who;
+			OutHit = OnRay;
+			bOutHead = OnRay.Z > C.Z + H * 0.55f;
+		}
+	};
+	for (TActorIterator<ASkinwalker> It(GetWorld()); It; ++It)
+	{
+		if (It->GetState() != ESkinwalkerState::Dying) Check(*It, 1.3f);
+	}
+	for (TActorIterator<AWildAnimal> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsDead() && FVector::DistSquared(It->GetActorLocation(), Start) < FMath::Square(Best + 300.f)) Check(*It, 1.25f);
+	}
+	for (TActorIterator<AHorrorCharacter> It(GetWorld()); It; ++It)
+	{
+		if (It->IsAlive() && !It->IsInCar()) Check(*It, 1.f);
+	}
+	return OutActor != nullptr;
+}
+
+void AHorrorCharacter::ServerFire_Implementation(FVector_NetQuantize Start, FVector_NetQuantizeNormal Dir)
+{
+	const float Now = GetWorld()->GetTimeSeconds();
+	float& Next = ServerNextShotTime; // своё время у сервера: у хоста NextShotTime общий с вводом
+	if (!IsRifleReady() || bReloading || Ammo == 0 || Now < Next)
+	{
+		return;
+	}
+	Next = Now + 1.f;
+	--Ammo;
+	FVector Origin = Camera->GetComponentLocation();
+	if (FVector::Dist(Start, Origin) < 250.f)
+	{
+		Origin = Start;
+	}
+	const FVector Aim = Dir.GetSafeNormal();
+	FVector Hit;
+	AActor* Victim = nullptr;
+	bool bHead = false;
+	TraceShot(Origin, Aim, Hit, Victim, bHead);
+	bool bFlesh = Victim != nullptr;
+	if (ASkinwalker* Monster = Cast<ASkinwalker>(Victim))
+	{
+		Monster->TakeShot(this, Hit, bHead);
+	}
+	else if (AWildAnimal* Animal = Cast<AWildAnimal>(Victim))
+	{
+		Animal->Kill(Origin);
+	}
+	else if (AHorrorCharacter* Mate = Cast<AHorrorCharacter>(Victim))
+	{
+		Mate->Knockdown(4.f); // своего — не насмерть, но с ног сбивает
+		if (USurvivalComponent* MateSurvival = Mate->GetSurvival())
+		{
+			MateSurvival->AddSanity(-15.f);
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("Rifle: %s shot, hit %s%s at %.0f m"), *GetNameSafe(this), *GetNameSafe(Victim), bHead ? TEXT(" (head)") : TEXT(""),
+		FVector::Dist(Origin, Hit) / 100.f);
+
+	if (AHorrorGameState* Story = GetWorld()->GetGameState<AHorrorGameState>())
+	{
+		Story->MulticastSfx(ESfx::Gunshot, Origin, false, 1.8f, 45000.f);
+		TWeakObjectPtr<AHorrorGameState> WeakStory = Story;
+		TWeakObjectPtr<AHorrorCharacter> WeakSelf = this;
+		FTimerHandle BoltHandle;
+		GetWorldTimerManager().SetTimer(BoltHandle, [WeakStory, WeakSelf]()
+		{
+			if (WeakStory.IsValid() && WeakSelf.IsValid())
+			{
+				WeakStory->MulticastSfx(ESfx::Bolt, WeakSelf->GetActorLocation(), false, 0.6f, 1200.f);
+			}
+		}, 0.5f, false);
+	}
+	// Выстрел слышно далеко: звери разбегаются, чудовище запоминает, откуда стреляли
+	for (TActorIterator<AWildAnimal> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsDead() && FVector::DistSquared(It->GetActorLocation(), Origin) < FMath::Square(7000.f))
+		{
+			It->Scare(Origin);
+		}
+	}
+	for (TActorIterator<ASkinwalker> It(GetWorld()); It; ++It)
+	{
+		It->HeardShot(this);
+	}
+	MulticastShotFx(Hit, bFlesh);
+	if (Ammo == 0 && ReserveAmmo > 0)
+	{
+		FTimerHandle AutoReload;
+		GetWorldTimerManager().SetTimer(AutoReload, this, &AHorrorCharacter::ServerReload_Implementation, 0.9f, false);
+	}
+}
+
+void AHorrorCharacter::MulticastShotFx_Implementation(FVector_NetQuantize Hit, bool bFlesh)
+{
+	if (!IsLocallyControlled())
+	{
+		MuzzleFlash = 1.f;
+		Recoil = 1.f;
+	}
+}
+
+void AHorrorCharacter::UpdateRifle(float DeltaSeconds)
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+	const bool bReady = IsRifleReady();
+	if (!bReady && IsLocallyControlled() && bAiming)
+	{
+		AimReleased();
+	}
+	AimAlpha = FMath::FInterpTo(AimAlpha, (bReady && bAiming && !bReloading) ? 1.f : 0.f, DeltaSeconds, 9.f);
+	Recoil = FMath::FInterpTo(Recoil, 0.f, DeltaSeconds, 7.f);
+	MuzzleFlash = FMath::Max(0.f, MuzzleFlash - DeltaSeconds * 14.f);
+	if (MuzzleLight)
+	{
+		MuzzleLight->SetIntensity(FMath::Square(MuzzleFlash) * 2500.f);
+		MuzzleLight->SetVisibility(MuzzleFlash > 0.f);
+	}
+	const float T = GetWorld()->GetTimeSeconds();
+	const float Reload = bReloading ? 1.f : 0.f;
+	if (HeldRifleFP && IsLocallyControlled())
+	{
+		// От бедра — у правого плеча, в прицеле — по центру; при перезарядке наклонён
+		const float Move = FMath::Clamp(GetVelocity().Size2D() / SprintSpeed, 0.f, 1.f) * (1.f - AimAlpha);
+		const FVector Hip(34.f, 19.f, -25.f);
+		const FVector Ads(18.f, 0.f, -8.5f);
+		FVector Loc = FMath::Lerp(Hip, Ads, AimAlpha) + FVector(-7.f * Recoil, 0.f, 1.5f * Recoil - 6.f * Reload);
+		Loc += FVector(0.f, FMath::Sin(T * 7.f) * 1.2f, FMath::Abs(FMath::Cos(T * 7.f)) * -1.4f) * Move;
+		HeldRifleFP->SetRelativeLocationAndRotation(Loc, FRotator(5.f * Recoil - 12.f * Reload, 0.f, 28.f * Reload));
+		// В оптике модель прячем — вместо неё рисуется прицельная сетка
+		if (bReady)
+		{
+			HeldRifleFP->SetVisibility(AimAlpha < 0.92f, true);
+		}
+	}
+	if (HeldRifleTP && bReady)
+	{
+		const float Pitch = FRotator::NormalizeAxis(GetBaseAimRotation().Pitch);
+		const float Raise = bAiming ? 1.f : 0.f;
+		HeldRifleTP->SetRelativeLocationAndRotation(FVector(26.f - 6.f * Recoil, 14.f - 4.f * Raise, 38.f + 14.f * Raise - 10.f * Reload),
+			FRotator(Pitch * (0.4f + 0.6f * Raise) + 6.f * Recoil - 25.f * Reload, 0.f, 0.f));
+	}
+}
+
 // ---------------------------------------------------------------- Машина
 
 void AHorrorCharacter::SitInCar(AHorrorCar* InCar, int32 Seat)
@@ -731,6 +1110,7 @@ void AHorrorCharacter::Tick(float DeltaSeconds)
 	UpdateColor();
 	UpdateFootsteps(DeltaSeconds);
 	UpdateBodyAnimation(DeltaSeconds);
+	UpdateRifle(DeltaSeconds);
 
 	// Фонарик смотрит туда же, куда игрок (у чужих — по реплицированному наклону головы)
 	Flashlight->SetWorldRotation(GetBaseAimRotation());
@@ -814,7 +1194,7 @@ void AHorrorCharacter::UpdateBodyAnimation(float DeltaSeconds)
 	In.Speed = GetVelocity().Size2D();
 	In.AimPitch = FRotator::NormalizeAxis(GetBaseAimRotation().Pitch);
 	In.bHoldTorch = bHasTorch;
-	In.bCarry = bCarryingLog;
+	In.bCarry = bCarryingLog || IsRifleReady(); // карабин держат двумя руками
 	In.bLying = SurvivorState == ESurvivorState::Stunned;
 	In.bDragged = SurvivorState == ESurvivorState::Dragged;
 	In.bInAir = GetCharacterMovement()->IsFalling() && SurvivorState == ESurvivorState::Alive;
@@ -955,7 +1335,7 @@ void AHorrorCharacter::UpdateScreenEffects(float DeltaSeconds)
 	PP.FilmGrainIntensity = 0.65f * FMath::Max(HallucinationAlpha, CaptureFx);
 
 	const float Breathing = FMath::Sin(Time * 1.3f) * 6.f * HallucinationAlpha * HallucinationAlpha;
-	Camera->SetFieldOfView(FHorrorSettings::Get().FieldOfView + Breathing);
+	Camera->SetFieldOfView(FMath::Lerp(FHorrorSettings::Get().FieldOfView + Breathing, 20.f, FMath::Square(AimAlpha)));
 	PP.bOverride_AutoExposureBias = true;
 	PP.AutoExposureBias = FHorrorSettings::Get().Brightness;
 }

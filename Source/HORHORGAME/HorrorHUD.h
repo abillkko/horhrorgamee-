@@ -30,6 +30,8 @@ private:
 	void DrawStoryMeters(const AHorrorCharacter* Character, const AHorrorGameState* Story);
 	void DrawEnding(const AHorrorGameState* Story);
 	void DrawCrosshair(bool bActive);
+	void DrawRifle(const AHorrorCharacter* Character);
+	void DrawMonster(const class ASkinwalker* Monster, const AHorrorGameState* Story);
 
 	// --- рисование
 	float UI() const;

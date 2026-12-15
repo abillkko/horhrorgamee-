@@ -43,6 +43,8 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 	virtual bool PlayerCanRestart_Implementation(APlayerController* Player) override;
 	virtual void RestartPlayer(AController* NewPlayer) override;
+	virtual FString InitNewPlayer(APlayerController* NewPlayerController, const FUniqueNetIdRepl& UniqueId,
+		const FString& Options, const FString& Portal = TEXT("")) override;
 
 	/** Скинволкер дотащил жертву. */
 	void PlayerTaken(AHorrorCharacter* Victim);
@@ -52,6 +54,9 @@ public:
 
 	/** Игрок отпустил E (перестал жечь шкуру). */
 	void StopInteract(AHorrorCharacter* Who);
+
+	/** Строка в субтитры всем. */
+	void SayLine(const FString& Speaker, const FString& Text, float Duration);
 
 	/** Факел потерян (несущего схватили). */
 	void TorchLost(AHorrorCharacter* Who);
@@ -92,7 +97,6 @@ private:
 	void UpdateBurn(float DeltaSeconds);
 	void TuneSkinwalker();
 	void Say(TArrayView<const FStoryLine> Lines);
-	void SayLine(const FString& Speaker, const FString& Text, float Duration);
 	void ShowReadable(AHorrorCharacter* Who, const FString& Title, const FString& Body);
 	void Win();
 	void Lose();
@@ -104,6 +108,11 @@ private:
 
 	void SpawnSkinwalker();
 	void CheckAllTaken();
+	/** Игрок за скинволкера: вселиться в чудовище (или создать его в лесу). */
+	void SpawnMonsterPlayer(APlayerController* PC);
+	/** Коробки патронов: у машины, в посёлке, в хижине и тайники охотников в лесу. */
+	void PlaceAmmo();
+	bool bMonsterSpawned = false;
 
 	FTimerHandle SpawnTimer;
 	FTimerHandle RestartTimer;

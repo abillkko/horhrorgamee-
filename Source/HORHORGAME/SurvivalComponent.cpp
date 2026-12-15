@@ -99,7 +99,7 @@ bool USurvivalComponent::IsAnyCompanionNearby() const
 	for (const APlayerState* PS : World->GetGameState()->PlayerArray)
 	{
 		const APawn* Other = PS ? PS->GetPawn() : nullptr;
-		if (Other && Other != MyPawn &&
+		if (Other && Other != MyPawn && Other->IsA(AHorrorCharacter::StaticClass()) &&
 			FVector::DistSquared(Other->GetActorLocation(), MyPawn->GetActorLocation()) <= RadiusSq)
 		{
 			return true;

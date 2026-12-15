@@ -68,10 +68,16 @@
    "MI_Bone"
   ],
   "SM_Deer_LegF": [
+   "MI_Plain"
+  ],
+  "SM_Deer_LegFLow": [
    "MI_Plain",
    "MI_Bone"
   ],
   "SM_Deer_LegB": [
+   "MI_Plain"
+  ],
+  "SM_Deer_LegBLow": [
    "MI_Plain",
    "MI_Bone"
   ],
@@ -82,10 +88,16 @@
    "MI_Plain"
   ],
   "SM_Doe_LegF": [
+   "MI_Plain"
+  ],
+  "SM_Doe_LegFLow": [
    "MI_Plain",
    "MI_Bone"
   ],
   "SM_Doe_LegB": [
+   "MI_Plain"
+  ],
+  "SM_Doe_LegBLow": [
    "MI_Plain",
    "MI_Bone"
   ],
@@ -96,10 +108,16 @@
    "MI_Plain"
   ],
   "SM_Fawn_LegF": [
+   "MI_Plain"
+  ],
+  "SM_Fawn_LegFLow": [
    "MI_Plain",
    "MI_Bone"
   ],
   "SM_Fawn_LegB": [
+   "MI_Plain"
+  ],
+  "SM_Fawn_LegBLow": [
    "MI_Plain",
    "MI_Bone"
   ],
@@ -153,6 +171,11 @@
   ],
   "SM_Rabbit_LegB": [
    "MI_Plain"
+  ],
+  "SM_Rifle": [
+   "MI_Plain",
+   "MI_CarPaint",
+   "MI_Glow"
   ]
  },
  "materials": {
